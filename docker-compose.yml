@@ -1,0 +1,43 @@
+# Legal Document Intelligence Solution: three containers.
+#   docker compose up --build
+#   Web app  http://localhost:8080
+#   API docs http://localhost:8000/api/v1/docs
+#
+# postgres  - the database (agreements, reviews, users, and the search index)
+# api       - FastAPI backend; also runs document processing and hourly reminders in the background
+# frontend  - the React web app served by nginx, which forwards /api to the backend
+#
+# Settings come from the .env file next to this one (copy .env.example to .env).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: lexora
+      POSTGRES_USER: lexora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lexora}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U lexora"], interval: 5s, timeout: 5s, retries: 20 }
+
+  api:
+    build: ./backend
+    env_file: [.env]
+    environment:
+      POSTGRES_HOST: postgres            # password is read from .env (POSTGRES_PASSWORD)
+      STORAGE_DIR: /app/data/storage
+      CORS_ORIGINS: http://localhost:8080,http://localhost:5173
+      FRONTEND_URL: http://localhost:8080
+    volumes: [files:/app/data/storage]   # uploaded originals
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  frontend:
+    build: ./frontend
+    ports: ["8080:80"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  files:

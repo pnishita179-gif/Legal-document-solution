@@ -1,0 +1,169 @@
+import { useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, ExternalLink, FileUp, RefreshCw, XCircle } from "lucide-react";
+import { toast } from "sonner";
+import { Button, Card, CardBody, CardHeader, Checkbox, Field, FileDropzone, Input, PageHeader, Progress, Select, Textarea } from "@/components/ui";
+import { BrandPicker, TypeOptions } from "@/components/common/pharma";
+import { StatusBadge } from "@/components/common/domain";
+import { api } from "@/services/api";
+import { AgreementPicker } from "@/components/common/AgreementPicker";
+import { useDepartments, useSystemStatus, useTaxonomy, useUsers } from "@/hooks";
+import { useAuth } from "@/services/auth";
+import type { Agreement, Job, Version } from "@/types";
+import { titleCase } from "@/utils/format";
+
+const schema = z.object({
+  mode: z.enum(["new", "revision"]),
+  agreement_id: z.string().optional(),
+  title: z.string().max(255).optional(),
+  agreement_type: z.string().min(1),
+  department_id: z.string().optional(),
+  counterparty: z.string().max(255).optional(),
+  assigned_reviewer_id: z.string().optional(),
+  review_deadline: z.string().optional(),
+  description: z.string().max(4000).optional(),
+  tags: z.string().optional(),
+  change_note: z.string().optional(),
+  therapy_area: z.string().optional(),
+  plant: z.string().optional(),
+  counterparty_role: z.string().optional(),
+  is_signed_copy: z.boolean().optional(),
+}).refine((v) => v.mode === "new" || !!v.agreement_id, { message: "Select the agreement this revision belongs to", path: ["agreement_id"] });
+type Form = z.infer<typeof schema>;
+
+const STAGES = ["queued", "extracting", "ocr_processing", "analyzing", "completed"];
+
+function JobRow({ item, job, onRetry }: { item: { agreement: Agreement; version: Version }; job?: Job; onRetry: () => void }) {
+  const nav = useNavigate();
+  const status = job?.status ?? "queued";
+  return (
+    <li className="px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">{item.agreement.title} <span className="text-slate-400">· v{item.version.version_number}</span></p>
+          <p className="text-xs text-slate-500">{item.version.file_name} · {titleCase(job?.stage ?? "queued")}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <StatusBadge status={status} />
+          {status === "failed" && <Button size="sm" variant="secondary" onClick={onRetry}><RefreshCw /> Retry</Button>}
+          {status === "completed" && <Button size="sm" onClick={() => nav(`/agreements/${item.agreement.id}`)}><ExternalLink /> Open</Button>}
+        </div>
+      </div>
+      <Progress className="mt-3" value={job?.progress ?? 0} tone={status === "failed" ? "bg-risk-high" : status === "completed" ? "bg-risk-low" : "bg-primary"} />
+      <div className="mt-2 flex flex-wrap gap-3 text-[0.6875rem] text-slate-500">
+        {STAGES.map((s) => {
+          const reached = job?.stage_log?.some((l) => (l.status ?? l.stage) === s || l.stage === s) || (s === "completed" && status === "completed");
+          return <span key={s} className={reached ? "font-medium text-slate-800" : ""}>{reached ? "●" : "○"} {titleCase(s)}</span>;
+        })}
+      </div>
+      {job?.error && <p className="mt-2 flex items-start gap-1.5 rounded bg-red-50 px-2 py-1.5 text-xs text-red-700"><XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{job.error}</p>}
+    </li>
+  );
+}
+
+export default function UploadPage() {
+  const [params] = useSearchParams();
+  const { user } = useAuth();
+  const qc = useQueryClient();
+  const [files, setFiles] = useState<File[]>([]);
+  const [uploaded, setUploaded] = useState<{ agreement: Agreement; version: Version; job: Job }[]>([]);
+  const { data: depts } = useDepartments();
+  const { data: tax } = useTaxonomy();
+  const [brands, setBrands] = useState<string[]>([]);
+  const { data: reviewers } = useUsers("Legal Reviewer");
+  const { data: sys } = useSystemStatus();
+  const { register, handleSubmit, watch, setValue, formState: { errors, isSubmitting } } = useForm<Form>({
+    resolver: zodResolver(schema),
+    defaultValues: { mode: params.get("agreement") ? "revision" : "new", agreement_id: params.get("agreement") ?? "", agreement_type: "Other", department_id: user?.department_id ?? "", is_signed_copy: params.get("signed") === "1" },
+  });
+  const mode = watch("mode");
+  const jobs = useQueries({
+    queries: uploaded.map((u) => ({
+      queryKey: ["job", u.job.id], queryFn: () => api.get<Job>(`/processing/jobs/${u.job.id}`),
+      refetchInterval: (q: { state: { data?: Job } }) => (["completed", "failed"].includes(q.state.data?.status ?? "") ? false : 1200),
+    })),
+  });
+
+  const onSubmit = handleSubmit(async (v) => {
+    if (!files.length) { toast.error("Select at least one file"); return; }
+    if (v.mode === "revision" && files.length > 1) { toast.error("Upload one file per revised version"); return; }
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    const fields: (keyof Form)[] = v.mode === "revision" ? ["agreement_id", "change_note", "is_signed_copy"] :
+      ["title", "agreement_type", "department_id", "counterparty", "assigned_reviewer_id", "review_deadline", "description", "tags",
+        "therapy_area", "plant", "counterparty_role"];
+    fields.forEach((k) => { const val = v[k]; if (val) fd.append(k, String(val)); });
+    if (v.mode === "new" && brands.length) fd.append("brands", brands.join(","));
+    try {
+      const r = await api.upload<{ items: { agreement: Agreement; version: Version; job: Job }[] }>("/documents/upload", fd);
+      setUploaded((u) => [...r.items, ...u]);
+      setFiles([]);
+      setBrands([]);
+      toast.success(`${r.items.length} document(s) uploaded — processing started`);
+      qc.invalidateQueries({ queryKey: ["agreements"] });
+    } catch (e) { toast.error((e as Error).message); }
+  });
+
+  return (
+    <div className="mx-auto max-w-6xl p-4 sm:p-6">
+      <PageHeader title="Upload" description="Add a new contract, or a newer version of one you already have (Word or PDF). The system reads it, flags risks and writes a summary, usually within a minute. The original file is kept unchanged." />
+      <div className="grid gap-6 lg:grid-cols-5">
+        <form onSubmit={onSubmit} className="space-y-6 lg:col-span-3" noValidate>
+          <Card><CardHeader title="Document" description={`DOCX, PDF or scanned PDF${sys && !sys.ocr_available ? " (OCR engine not installed on this server — scanned PDFs will fail with a clear message)" : ""}`} />
+            <CardBody className="space-y-4">
+              <div className="flex gap-2">
+                <label className={`flex flex-1 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm ${mode === "new" ? "border-primary bg-primary-soft" : ""}`}><input type="radio" value="new" {...register("mode")} /> New agreement</label>
+                <label className={`flex flex-1 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm ${mode === "revision" ? "border-primary bg-primary-soft" : ""}`}><input type="radio" value="revision" {...register("mode")} /> Revised version of existing agreement</label>
+              </div>
+              <FileDropzone files={files} onFiles={setFiles} multiple={mode === "new"} maxMb={sys?.max_upload_mb ?? 25} />
+            </CardBody>
+          </Card>
+          <Card><CardHeader title={mode === "new" ? "Agreement details" : "Revision details"} />
+            <CardBody className="grid gap-4 sm:grid-cols-2">
+              {mode === "revision" ? <>
+                <div className="sm:col-span-2"><Field label="Agreement" required error={errors.agreement_id?.message}>
+                  <AgreementPicker value={watch("agreement_id") ?? ""} onChange={(id) => setValue("agreement_id", id, { shouldValidate: true })}
+                    detail={(a) => `${a.agreement_code} · v${a.current_version}`} /></Field></div>
+                <div className="sm:col-span-2"><Field label="Change note"><Textarea {...register("change_note")} placeholder="e.g. Vendor mark-up received 20 Feb" /></Field></div>
+                <div className="sm:col-span-2 rounded-md border bg-slate-50 p-3">
+                  <Checkbox {...register("is_signed_copy")} label={<span className="font-medium">This is the signed copy</span>} />
+                  <p className="mt-1 pl-6 text-xs text-slate-500">The system compares it, word by word, with the version legal approved and tells you if anything changed. Filing a signed copy does not send the contract back into review.</p>
+                </div>
+              </> : <>
+                <div className="sm:col-span-2"><Field label="Agreement title" hint="Defaults to the file name when blank. With multiple files, each file name is used."><Input {...register("title")} /></Field></div>
+                <Field label="Document type" required hint="Leave on automatic and the system detects it"><Select {...register("agreement_type")}><TypeOptions autoLabel="Detect automatically" /></Select></Field>
+                <Field label="Department"><Select {...register("department_id")}><option value="">—</option>{depts?.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field>
+                <Field label="Counterparty"><Input {...register("counterparty")} /></Field>
+                <Field label="Assigned reviewer"><Select {...register("assigned_reviewer_id")}><option value="">Unassigned</option>{reviewers?.map((u) => <option key={u.id} value={u.id}>{u.full_name}</option>)}</Select></Field>
+                <Field label="Review deadline"><Input type="date" {...register("review_deadline")} /></Field>
+                <div className="sm:col-span-2"><Field label="Brand(s)" hint="Leave blank and the system tags brands it finds in the document"><BrandPicker value={brands} onChange={setBrands} /></Field></div>
+                <Field label="Therapy area" hint="Filled from the brand when blank"><Select {...register("therapy_area")}><option value="">—</option>{tax?.therapy_areas.map((t) => <option key={t}>{t}</option>)}</Select></Field>
+                <Field label="Plant / site"><Select {...register("plant")}><option value="">Detect from document</option>{tax?.plants.map((t) => <option key={t}>{t}</option>)}</Select></Field>
+                <Field label="Counterparty role" hint="Set from the type when blank"><Select {...register("counterparty_role")}><option value="">—</option>{tax?.counterparty_roles.map((t) => <option key={t}>{t}</option>)}</Select></Field>
+                <Field label="Tags" hint="Comma separated"><Input {...register("tags")} placeholder="priority, renewal" /></Field>
+                <div className="sm:col-span-2"><Field label="Description"><Textarea {...register("description")} /></Field></div>
+              </>}
+            </CardBody>
+          </Card>
+          <div className="flex justify-end"><Button type="submit" size="lg" loading={isSubmitting}><FileUp /> Upload and analyse</Button></div>
+        </form>
+        <div className="lg:col-span-2">
+          <Card className="sticky top-4"><CardHeader title="Processing" description="Validate → store → extract → OCR → comments & revisions → classify → metadata → embeddings → risks → summary → notify" />
+            {uploaded.length === 0 ? <CardBody><p className="text-sm text-slate-500">Uploaded documents and their live background job status appear here.</p></CardBody> : (
+              <ul className="divide-y">{uploaded.map((u, i) => (
+                <JobRow key={u.job.id} item={u} job={jobs[i]?.data ?? u.job} onRetry={async () => {
+                  try { await api.post(`/processing/jobs/${u.job.id}/retry`); qc.invalidateQueries({ queryKey: ["job", u.job.id] }); toast.success("Retry queued"); } catch (e) { toast.error((e as Error).message); }
+                }} />
+              ))}</ul>
+            )}
+            {jobs.some((j) => j.data?.status === "completed") && <CardBody className="border-t text-xs text-green-700"><CheckCircle2 className="mr-1 inline h-3.5 w-3.5" />Completed analyses notify the owner and assigned reviewer.</CardBody>}
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}
