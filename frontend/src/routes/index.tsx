@@ -10,6 +10,7 @@ import { MOVED, SECTIONS, type Section } from "./sections";
 
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const Agreements = lazy(() => import("@/pages/Agreements"));
+const Requests = lazy(() => import("@/pages/Requests"));
 const Repository = lazy(() => import("@/pages/Repository"));
 const UploadPage = lazy(() => import("@/pages/Upload"));
 const CreateDocument = lazy(() => import("@/pages/CreateDocument"));
@@ -25,8 +26,15 @@ const Notifications = lazy(() => import("@/pages/Notifications"));
 // Review tools
 const RiskManagement = lazy(() => import("@/pages/RiskManagement"));
 const Comparison = lazy(() => import("@/pages/Comparison"));
+const CompareContracts = lazy(() => import("@/pages/CrossComparison").then((m) => ({ default: m.CompareContracts })));
+const ClauseAcrossContracts = lazy(() => import("@/pages/CrossComparison").then((m) => ({ default: m.ClauseAcrossContracts })));
 const CommentResolution = lazy(() => import("@/pages/CommentResolution"));
 const AIReview = lazy(() => import("@/pages/AIReview"));
+// Tracker
+const ObjectionsPage = lazy(() => import("@/pages/Tracker").then((m) => ({ default: m.ObjectionsPage })));
+const OpenCommentsPage = lazy(() => import("@/pages/Tracker").then((m) => ({ default: m.OpenCommentsPage })));
+const ObligationsPage = lazy(() => import("@/pages/Tracker").then((m) => ({ default: m.ObligationsPage })));
+const RenewalsPage = lazy(() => import("@/pages/Tracker").then((m) => ({ default: m.RenewalsPage })));
 // Library
 const Templates = lazy(() => import("@/pages/knowledge/Templates"));
 const ClauseLibrary = lazy(() => import("@/pages/knowledge/ClauseLibrary"));
@@ -85,6 +93,7 @@ export default function AppRoutes() {
       <Route element={<Protected><AppLayout /></Protected>}>
         <Route index element={page(<Dashboard />)} />
         <Route path="agreements" element={page(<Agreements />)} />
+        <Route path="requests" element={page(<Requests />)} />
         <Route path="agreements/:id" element={page(<Workspace />)} />
         <Route path="repository" element={page(<Repository />)} />
         <Route path="upload" element={page(<RequirePerm perm="agreements.create"><UploadPage /></RequirePerm>)} />
@@ -99,7 +108,12 @@ export default function AppRoutes() {
         })}
         {section(SECTIONS.review, {
           "/review/risks": <RiskManagement />, "/review/compare": <Comparison />,
+          "/review/compare-contracts": <CompareContracts />, "/review/clause-across": <ClauseAcrossContracts />,
           "/review/comments": <CommentResolution />, "/review/processing": <AIReview />,
+        })}
+        {section(SECTIONS.tracker, {
+          "/tracker/objections": <ObjectionsPage />, "/tracker/comments": <OpenCommentsPage />,
+          "/tracker/obligations": <ObligationsPage />, "/tracker/renewals": <RenewalsPage />,
         })}
         {section(SECTIONS.library, {
           "/library/templates": <Templates />, "/library/clauses": <ClauseLibrary />,

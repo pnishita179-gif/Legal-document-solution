@@ -82,7 +82,7 @@ export default function ClauseLibrary() {
         <FilterChip label="Document type" value={type} onChange={setType}
           options={[...(tax?.families ?? []).flatMap((fam) => fam.types.map((t) => ({ value: t, label: t, group: fam.name }))), { value: "Other", label: "Other", group: "Other" }]} />
         <FilterChip label="Status" value={status} onChange={setStatus}
-          options={[{ value: "approved", label: "Approved", dot: "#22c55e" }, { value: "draft", label: "Draft", dot: "#f59e0b" }, { value: "archived", label: "Archived", dot: "#94a3b8" }]} />
+          options={[{ value: "approved", label: "Approved", dot: "#3D8B66" }, { value: "draft", label: "Draft", dot: "#C48B2E" }, { value: "archived", label: "Archived", dot: "#94a3b8" }]} />
         <ClearFilters show={!!(cat || type || status)} onClear={() => { setCat(""); setType(""); setStatus(""); }} />
       </div></Card>
       {list.isLoading ? <Skeleton className="h-64" /> : list.data?.length === 0 ? <Card><EmptyState title="No clauses found" /></Card> : (

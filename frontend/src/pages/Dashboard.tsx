@@ -1,15 +1,20 @@
 import { type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Bot, ChevronRight, FilePlus2, Upload } from "lucide-react";
+import {
+  AlarmClock, AlertTriangle, ArrowUpRight, Bot, CalendarClock, CalendarDays, ChevronRight, Clock3, FilePlus2, FileStack, Gavel,
+  CircleHelp, ClipboardList, Inbox, ListChecks, RefreshCw, Scale, Search, ShieldAlert, Stamp, Timer, Upload, type LucideIcon,
+} from "lucide-react";
+import { RiskMeter, StatusChip } from "@/components/common/domain";
 import { Button, Card, ErrorState, Skeleton } from "@/components/ui";
 import { api } from "@/services/api";
 import { useAuth } from "@/services/auth";
 import { cn, fmtDate, relTime } from "@/utils/format";
+import { openHelp } from "@/components/help/HelpCenter";
 
-type FocusKind = "approve" | "failed" | "risk" | "renew" | "review";
+type FocusKind = "approve" | "failed" | "risk" | "renew" | "review" | "obligation";
 interface Focus { kind: FocusKind; agreement_id: string; title: string; counterparty: string | null; code: string; detail: string; date: string | null }
-interface Deadline { kind: "expiry" | "notice" | "renewal" | "review"; date: string; verified: boolean; agreement_id: string; title: string; counterparty: string | null; who?: string }
+interface Deadline { kind: "expiry" | "notice" | "renewal" | "review" | "obligation"; date: string; verified: boolean; agreement_id: string; title: string; counterparty: string | null; who?: string }
 interface Dash {
   kpis: Record<string, number | null>;
   status_distribution: { status: string; count: number }[];
@@ -22,14 +27,15 @@ interface Dash {
 }
 
 /* ── vocabulary ─────────────────────────────────────────────────────── */
-const FOCUS: Record<FocusKind, { label: string; priority: "High" | "Medium"; action: string }> = {
-  approve: { label: "Approval decision", priority: "High", action: "Review & decide" },
-  failed: { label: "Processing failed", priority: "High", action: "Resolve" },
-  risk: { label: "High-risk terms", priority: "High", action: "Review risks" },
-  renew: { label: "Renewal due", priority: "Medium", action: "Plan renewal" },
-  review: { label: "Review overdue", priority: "Medium", action: "Open review" },
+const FOCUS: Record<FocusKind, { label: string; priority: "High" | "Medium"; action: string; icon: LucideIcon }> = {
+  approve: { label: "Approval decision", priority: "High", action: "Review & decide", icon: Stamp },
+  failed: { label: "Processing failed", priority: "High", action: "Resolve", icon: AlertTriangle },
+  risk: { label: "High-risk terms", priority: "High", action: "Review risks", icon: ShieldAlert },
+  renew: { label: "Renewal due", priority: "Medium", action: "Plan renewal", icon: RefreshCw },
+  review: { label: "Review overdue", priority: "Medium", action: "Open review", icon: Clock3 },
+  obligation: { label: "Obligation overdue", priority: "High", action: "Open obligation", icon: ListChecks },
 };
-const DEADLINE: Record<Deadline["kind"], string> = { expiry: "Expiry", notice: "Notice deadline", renewal: "Renewal", review: "Review due" };
+const DEADLINE: Record<Deadline["kind"], string> = { expiry: "Expiry", notice: "Notice deadline", renewal: "Renewal", review: "Review due", obligation: "Obligation" };
 const STAGES = [
   { label: "Intake & AI analysis", statuses: ["uploaded", "processing", "ai_review_completed"] },
   { label: "Legal review", statuses: ["assigned_for_legal_review", "under_review", "re_analysis", "revised_version_uploaded"] },
@@ -38,7 +44,7 @@ const STAGES = [
   { label: "Approved", statuses: ["approved"] },
 ];
 const RISK = [
-  { key: "High", color: "#C2362B" }, { key: "Medium", color: "#D99A1E" }, { key: "Low", color: "#2E8B64" }, { key: "Not scored", color: "#C3CBD6" },
+  { key: "High", color: "#B4473C" }, { key: "Medium", color: "#C48B2E" }, { key: "Low", color: "#3D8B66" }, { key: "Not scored", color: "#C3CBD6" },
 ] as const;
 const ACTIONS: Record<string, string> = {
   "document.upload": "uploaded a document for", "agreement.drafted": "drafted", "agreement.updated": "updated details of",
@@ -48,6 +54,13 @@ const ACTIONS: Record<string, string> = {
   "review.reassigned": "reassigned the review of", "review.assignment_updated": "updated the review of", "risk.manual_added": "added a risk to",
   "metadata.verified": "verified key dates of", "ai.reanalysis_requested": "requested re-analysis of", "ai.summary_regenerated": "refreshed the summary of",
   "report.exported": "exported a report for", "processing.retry": "retried processing of", "ai.analysis_completed": "completed analysis of", "ai.analysis_failed": "could not analyse",
+  "objection.raised": "raised an objection on", "objection.replied": "replied to an objection on", "objection.accept": "accepted an objection on",
+  "objection.overrule": "overruled an objection on", "objection.withdraw": "withdrew an objection on", "objection.reopen": "reopened an objection on",
+  "objection.accepted": "closed an objection on", "objection.overruled": "overruled an objection on", "objection.withdrawn": "closed an objection on", "objection.assigned": "reassigned an objection on",
+  "obligations.suggested": "found obligations in", "obligations.dismissed": "cleared suggested obligations on", "obligation.added": "added an obligation to",
+  "obligation.updated": "updated an obligation on", "obligation.done": "completed an obligation on",
+  "cycle.renewal_started": "started the renewal review of", "cycle.amendment_started": "started an amendment of", "cycle.new_end_date": "set a new end date for",
+  "cycle.renewal_approved": "approved the renewal of", "cycle.amendment_approved": "approved the amendment of", "cycle.not_renewed": "decided not to renew", "cycle.withdrawn": "cancelled the review of",
 };
 
 const DAY = 86_400_000;
@@ -80,12 +93,36 @@ function LinkBtn({ children, onClick }: { children: ReactNode; onClick: () => vo
     </button>
   );
 }
-function Pill({ tone, children }: { tone: "red" | "amber" | "green" | "blue" | "slate"; children: ReactNode }) {
-  const t = {
-    red: "bg-red-50 text-red-700 ring-red-200", amber: "bg-amber-50 text-amber-800 ring-amber-200", green: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-    blue: "bg-primary-soft text-primary ring-blue-200", slate: "bg-slate-50 text-slate-600 ring-slate-200",
-  }[tone];
-  return <span className={cn("inline-flex items-center whitespace-nowrap rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset", t)}>{children}</span>;
+
+/* ── quick start: the everyday jobs, one click each ──────────────────── */
+function QuickStart({ pending }: { pending?: number }) {
+  const nav = useNavigate();
+  const { can } = useAuth();
+  const cards: { icon: LucideIcon; title: string; text: string; onClick: () => void; show?: boolean; badge?: number }[] = [
+    { icon: Inbox, title: "What needs me", text: "Reviews and sign-offs waiting for you", onClick: () => nav("/tasks"), badge: pending },
+    { icon: Upload, title: "Upload a contract", text: "Add a Word or PDF file; the AI reads it", onClick: () => nav("/upload"), show: can("agreements.create") },
+    { icon: ClipboardList, title: "Request a contract", text: "Ask Legal for a new contract", onClick: () => nav("/requests") },
+    { icon: Search, title: "Find a contract", text: "By name, company, brand or ID", onClick: () => nav("/agreements") },
+    { icon: CalendarClock, title: "Ending soon", text: "Renewals and notice dates", onClick: () => nav("/tracker/renewals") },
+    { icon: Bot, title: "Ask the AI", text: "Questions in plain words", onClick: () => nav("/assistant"), show: can("assistant.use") },
+    { icon: CircleHelp, title: "How do I…?", text: "Step-by-step help for every task", onClick: () => openHelp() },
+  ];
+  return (
+    <section aria-label="Quick start">
+      <h2 className="mb-3 text-[0.9375rem] font-semibold text-slate-800">What would you like to do?</h2>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-7">
+        {cards.filter((c) => c.show !== false).map((c) => (
+          <button key={c.title} onClick={c.onClick}
+            className="group relative flex flex-col items-start gap-2 rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md">
+            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary-soft text-primary"><c.icon className="h-5 w-5" /></span>
+            <span className="text-sm font-semibold text-slate-900 group-hover:text-primary">{c.title}</span>
+            <span className="text-xs leading-snug text-slate-500">{c.text}</span>
+            {!!c.badge && <span className="absolute right-3 top-3 rounded-full bg-risk-high px-2 py-0.5 text-[0.6875rem] font-bold text-white">{c.badge}</span>}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 /* ── page ───────────────────────────────────────────────────────────── */
@@ -111,6 +148,8 @@ export default function Dashboard() {
           {can("agreements.create") && <Button onClick={() => nav("/upload")}><Upload /> Upload contract</Button>}
         </div>
       </header>
+
+      <QuickStart pending={d?.focus.length} />
 
       {q.isError ? <ErrorState error={q.error} onRetry={() => q.refetch()} /> : !d ? <Loading /> : (
         <>
@@ -141,24 +180,28 @@ function KpiStrip({ d }: { d: Dash }) {
   const inReview = (k.under_review ?? 0) + (k.pending_legal_reviews ?? 0);
   const notices = d.deadlines.filter((x) => x.kind === "notice" && daysFrom(x.date) >= 0).length;
   const tat = k.avg_turnaround_days;
-  const items: { label: string; value: ReactNode; note: ReactNode; to: string; alert?: boolean }[] = [
-    { label: "Active contracts", value: total, note: `${k.approved ?? 0} approved · ${pct(k.approved ?? 0, total)}%`, to: "/agreements" },
-    { label: "In legal review", value: inReview, note: `${k.pending_legal_reviews ?? 0} not yet started`, to: "/agreements?status=assigned_for_legal_review,under_review,ai_review_completed" },
-    { label: "Awaiting approval", value: k.awaiting_approval ?? 0, note: "Decision required", to: "/agreements?status=awaiting_approval", alert: (k.awaiting_approval ?? 0) > 0 },
-    { label: "High-risk contracts", value: k.high_risk ?? 0, note: `${pct(k.high_risk ?? 0, total)}% of portfolio`, to: "/agreements?risk_level=High", alert: (k.high_risk ?? 0) > 0 },
-    { label: "Expiring in 60 days", value: k.expiring_soon ?? 0, note: `${notices} notice deadline${notices === 1 ? "" : "s"} in 90 days`, to: "/calendar" },
-    { label: "Avg. turnaround", value: tat == null ? "—" : tat < 1 ? "< 1" : tat, note: "Days from upload to approval", to: "/reports" },
+  const items: { label: string; value: ReactNode; note: ReactNode; to: string; alert?: boolean; icon: LucideIcon }[] = [
+    { label: "Active contracts", value: total, note: `${k.approved ?? 0} approved · ${pct(k.approved ?? 0, total)}%`, to: "/agreements", icon: FileStack },
+    { label: "In legal review", value: inReview, note: `${k.pending_legal_reviews ?? 0} not yet started`, to: "/agreements?status=assigned_for_legal_review,under_review,ai_review_completed", icon: Scale },
+    { label: "Awaiting approval", value: k.awaiting_approval ?? 0, note: "Decision required", to: "/agreements?status=awaiting_approval", alert: (k.awaiting_approval ?? 0) > 0, icon: Gavel },
+    { label: "High-risk contracts", value: k.high_risk ?? 0, note: `${pct(k.high_risk ?? 0, total)}% of portfolio`, to: "/agreements?risk_level=High", alert: (k.high_risk ?? 0) > 0, icon: ShieldAlert },
+    { label: "Expiring in 60 days", value: k.expiring_soon ?? 0, note: `${notices} notice deadline${notices === 1 ? "" : "s"} in 90 days`, to: "/calendar", icon: CalendarClock },
+    { label: "Avg. turnaround", value: tat == null ? "—" : tat < 1 ? "< 1" : tat, note: "Days from upload to approval", to: "/reports", icon: Timer },
   ];
   return (
     <Card className="grid grid-cols-2 divide-slate-100 overflow-hidden md:grid-cols-3 xl:grid-cols-6 xl:divide-x">
       {items.map((i) => (
         <button key={i.label} onClick={() => nav(i.to)} className="group border-b border-slate-100 px-6 py-5 text-left transition-colors hover:bg-slate-50 xl:border-b-0">
-          <p className="flex items-center justify-between text-[0.8125rem] font-medium text-slate-500">
-            {i.label}<ArrowUpRight className="h-3.5 w-3.5 text-slate-300 transition-colors group-hover:text-primary" />
-          </p>
-          <p className="mt-2 text-[2rem] font-semibold leading-none tabular-nums text-slate-900">{i.value}</p>
-          <p className={cn("mt-2 flex items-center gap-1.5 text-xs", i.alert ? "font-medium text-red-700" : "text-slate-500")}>
-            {i.alert && <span className="h-1.5 w-1.5 rounded-full bg-red-600" />}{i.note}
+          <div className="flex items-center justify-between">
+            <span className={cn("flex h-8 w-8 items-center justify-center rounded-lg border", i.alert ? "border-[#EBCAC5] bg-[#FBEFED] text-risk-high" : "border-slate-200 bg-slate-50 text-slate-500 group-hover:border-primary/30 group-hover:text-primary")}>
+              <i.icon className="h-4 w-4" strokeWidth={2} />
+            </span>
+            <ArrowUpRight className="h-3.5 w-3.5 text-slate-300 transition-colors group-hover:text-primary" />
+          </div>
+          <p className="mt-3 text-[0.8125rem] font-medium text-slate-500">{i.label}</p>
+          <p className="mt-1 text-[2rem] font-semibold leading-none tabular-nums text-slate-900">{i.value}</p>
+          <p className={cn("mt-2 flex items-center gap-1.5 text-xs", i.alert ? "font-medium text-risk-high" : "text-slate-500")}>
+            {i.alert && <AlertTriangle className="h-3 w-3" strokeWidth={2.5} />}{i.note}
           </p>
         </button>
       ))}
@@ -172,10 +215,10 @@ function Pipeline({ d, className }: { d: Dash; className?: string }) {
   const by = Object.fromEntries(d.status_distribution.map((s) => [s.status, s.count]));
   const stages = STAGES.map((s) => ({ ...s, count: s.statuses.reduce((n, st) => n + (by[st] ?? 0), 0) }));
   const total = stages.reduce((n, s) => n + s.count, 0);
-  const COLORS = ["#A9BCD3", "#5F87B4", "#D99A1E", "#14548F", "#2BB3A3"];
+  const COLORS = ["#A9BCD3", "#5F87B4", "#C48B2E", "#14548F", "#2BB3A3"];
   const go = (s: typeof stages[number]) => nav(`/agreements?status=${s.statuses.join(",")}`);
   return (
-    <Section className={className} title="Review pipeline" sub="Where each contract sits in the review workflow"
+    <Section className={className} title="Where your contracts are" sub="How many contracts are at each step, from upload to approval"
       action={<LinkBtn onClick={() => nav("/agreements")}>All agreements</LinkBtn>}>
       {/* one thin bar showing the share of contracts in each step */}
       <div className="flex h-2 overflow-hidden rounded-full bg-slate-100">
@@ -241,9 +284,9 @@ function RiskProfile({ d, className }: { d: Dash; className?: string }) {
             {RISK.map((r) => (
               <tr key={r.key} className={cn("border-b border-slate-100 last:border-0", r.key !== "Not scored" && "cursor-pointer hover:bg-slate-50")}
                 onClick={() => r.key !== "Not scored" && nav(`/agreements?risk_level=${r.key}`)}>
-                <td className="py-2.5"><span className="inline-flex items-center gap-2 text-slate-700"><span className="h-2.5 w-2.5 rounded-sm" style={{ background: r.color }} />{r.key}</span></td>
-                <td className="py-2.5 text-right font-semibold tabular-nums text-slate-900">{c[r.key] ?? 0}</td>
-                <td className="w-14 py-2.5 text-right tabular-nums text-slate-400">{pct(c[r.key] ?? 0, total)}%</td>
+                <td className="py-2.5"><span className="inline-flex items-center gap-2 text-slate-700">{r.key === "Not scored" ? <span className="h-2.5 w-[13px] rounded-sm border border-dashed border-slate-300" /> : <RiskMeter level={r.key} />}{r.key}</span></td>
+                <td className="py-2.5 pl-3 text-right font-semibold tabular-nums text-slate-900">{c[r.key] ?? 0}</td>
+                <td className="w-12 py-2.5 pl-2 text-right tabular-nums text-slate-400">{pct(c[r.key] ?? 0, total)}%</td>
               </tr>
             ))}
           </tbody>
@@ -258,7 +301,7 @@ function ActionItems({ items, className }: { items: Focus[]; className?: string 
   const nav = useNavigate();
   const rows = items.slice(0, 8);
   return (
-    <Section className={className} flush title="Action items" sub={items.length ? `${items.length} item${items.length === 1 ? "" : "s"} require attention, ordered by priority` : "Nothing requires attention"}
+    <Section className={className} flush title="Needs your attention" sub={items.length ? `${items.length} item${items.length === 1 ? "" : "s"} require attention, ordered by priority` : "Nothing requires attention"}
       action={<LinkBtn onClick={() => nav("/tasks")}>My tasks</LinkBtn>}>
       {rows.length === 0 ? <p className="px-6 py-12 text-center text-sm text-slate-500">All contracts are on track. No approvals, risks, renewals or overdue reviews are pending.</p> : (
         <div className="overflow-x-auto">
@@ -276,15 +319,22 @@ function ActionItems({ items, className }: { items: Focus[]; className?: string 
               {rows.map((i, idx) => {
                 const m = FOCUS[i.kind];
                 return (
-                  <tr key={`${i.kind}-${i.agreement_id}-${idx}`} className="group cursor-pointer hover:bg-slate-50" onClick={() => nav(`/agreements/${i.agreement_id}`)}>
-                    <td className="px-6 py-3.5"><Pill tone={m.priority === "High" ? "red" : "amber"}>{m.priority}</Pill></td>
-                    <td className="max-w-[20rem] px-3 py-3.5">
+                  <tr key={`${i.kind}-${i.agreement_id}-${idx}`} className="group cursor-pointer hover:bg-slate-50" onClick={() => nav(`/agreements/${i.agreement_id}${i.kind === "obligation" ? "?tab=obligations" : ""}`)}>
+                    <td className="px-6 py-3.5"><span className="inline-flex items-center gap-2 text-xs font-semibold" style={{ color: m.priority === "High" ? "#B4473C" : "#C48B2E" }}><RiskMeter level={m.priority} />{m.priority}</span></td>
+                    <td className="max-w-[15rem] px-3 py-3.5">
                       <p className="truncate font-medium text-slate-900">{i.title}</p>
                       <p className="truncate text-xs text-slate-500">{[i.counterparty, i.code].filter(Boolean).join(" · ")}</p>
                     </td>
-                    <td className="max-w-[16rem] px-3 py-3.5">
-                      <p className="font-medium text-slate-700">{m.label}</p>
-                      <p className="truncate text-xs text-slate-500">{i.detail}</p>
+                    <td className="max-w-[15rem] px-3 py-3.5">
+                      <div className="flex items-start gap-2.5">
+                        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500 group-hover:border-primary/30 group-hover:text-primary">
+                          <m.icon className="h-3.5 w-3.5" strokeWidth={2.25} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-700">{m.label}</p>
+                          <p className="truncate text-xs text-slate-500">{i.detail}</p>
+                        </div>
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3.5 tabular-nums text-slate-600">{i.date ? (i.date.length <= 10 ? fmtDate(i.date) : relTime(i.date)) : "—"}</td>
                     <td className="px-4 py-3.5 text-right">
@@ -317,16 +367,18 @@ function Deadlines({ items, className }: { items: Deadline[]; className?: string
             const dt = new Date(`${r.date.slice(0, 10)}T00:00:00`);
             return (
               <li key={i}>
-                <button onClick={() => nav(`/agreements/${r.agreement_id}`)} className="flex w-full items-center gap-4 px-6 py-3 text-left hover:bg-slate-50">
-                  <span className={cn("flex w-12 shrink-0 flex-col items-center rounded-md border py-1", r.left < 0 ? "border-red-200 bg-red-50" : "border-slate-200 bg-white", !r.verified && "border-dashed")} title={r.verified ? undefined : "Date read by AI, not yet verified"}>
-                    <span className={cn("text-[0.625rem] font-semibold uppercase", r.left < 0 ? "text-red-600" : "text-slate-500")}>{dt.toLocaleDateString(undefined, { month: "short" })}</span>
-                    <span className="text-base font-semibold leading-tight tabular-nums text-slate-900">{dt.getDate()}</span>
+                <button onClick={() => nav(`/agreements/${r.agreement_id}${r.kind === "obligation" ? "?tab=obligations" : ""}`)} className="flex w-full items-center gap-4 px-6 py-3 text-left hover:bg-slate-50">
+                  <span className={cn("flex w-12 shrink-0 flex-col overflow-hidden rounded-md border bg-white text-center shadow-[0_1px_2px_rgba(15,23,42,0.05)]", r.left < 0 ? "border-[#E2B8B1]" : "border-slate-200", !r.verified && "border-dashed")} title={r.verified ? undefined : "Date read by AI, not yet verified"}>
+                    <span className={cn("py-px text-[0.5625rem] font-bold uppercase tracking-wider text-white", r.left < 0 ? "bg-risk-high" : r.left <= 30 ? "bg-[#3B6596]" : "bg-slate-400")}>{dt.toLocaleDateString(undefined, { month: "short" })}</span>
+                    <span className="py-0.5 text-base font-semibold leading-tight tabular-nums text-slate-900">{dt.getDate()}</span>
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-slate-900">{r.title}</span>
                     <span className="block truncate text-xs text-slate-500">{DEADLINE[r.kind]}{r.who ? ` · ${r.who}` : r.counterparty ? ` · ${r.counterparty}` : ""}</span>
                   </span>
-                  {r.left < 0 ? <Pill tone="red">{-r.left}d overdue</Pill> : r.left === 0 ? <Pill tone="red">Today</Pill> : <Pill tone={r.left <= 30 ? "amber" : "slate"}>{r.left}d</Pill>}
+                  {r.left < 0 ? <StatusChip tone="red" Icon={AlarmClock}>{-r.left}d overdue</StatusChip>
+                    : r.left === 0 ? <StatusChip tone="red" Icon={AlarmClock}>Today</StatusChip>
+                    : <StatusChip tone={r.left <= 30 ? "amber" : "neutral"} Icon={r.left <= 30 ? Clock3 : CalendarDays}>in {r.left}d</StatusChip>}
                 </button>
               </li>
             );
@@ -350,7 +402,7 @@ function RiskByFamily({ rows, className }: { rows: Dash["risk_matrix"]; classNam
                 <th className="whitespace-nowrap px-6 py-2.5 font-medium">Document family</th>
                 <th className="px-3 py-2.5 text-right font-medium">Total</th>
                 <th className="w-[30%] px-3 py-2.5 font-medium">Distribution</th>
-                {RISK.slice(0, 3).map((r) => <th key={r.key} className="px-3 py-2.5 text-right font-medium">{r.key}</th>)}
+                {RISK.slice(0, 3).map((r) => <th key={r.key} className="px-3 py-2.5 text-right font-medium"><span className="inline-flex items-center gap-1.5"><RiskMeter level={r.key} />{r.key}</span></th>)}
                 <th className="whitespace-nowrap px-6 py-2.5 text-right font-medium">Not scored</th>
               </tr>
             </thead>
@@ -362,7 +414,7 @@ function RiskByFamily({ rows, className }: { rows: Dash["risk_matrix"]; classNam
                   const link = v > 0 && k !== "Not scored" && r.family !== "Other";
                   return (
                     <td key={k} className={cn("py-3 text-right tabular-nums", last ? "px-6" : "px-3")}>
-                      {link ? <button onClick={() => nav(`/agreements?document_family=${encodeURIComponent(r.family)}&risk_level=${k}`)} className={cn("font-semibold hover:underline", k === "High" ? "text-red-700" : "text-slate-900")}>{v}</button>
+                      {link ? <button onClick={() => nav(`/agreements?document_family=${encodeURIComponent(r.family)}&risk_level=${k}`)} className={cn("font-semibold hover:underline", k === "High" ? "text-risk-high" : "text-slate-900")}>{v}</button>
                         : <span className={v ? "text-slate-700" : "text-slate-300"}>{v || "–"}</span>}
                     </td>
                   );

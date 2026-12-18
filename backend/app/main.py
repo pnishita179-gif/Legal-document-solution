@@ -6,7 +6,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.v1 import agreements, assistant, auth, dashboard, drafting, library, ops, pharma, repository, review, users, workflow
+from app.api.v1 import (agreements, assistant, auth, compare, dashboard, drafting, library, ops, pharma, repository, requests, review, tracker,
+                        users, workflow)
 from app.core.config import settings
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
@@ -54,7 +55,8 @@ async def security_middleware(request: Request, call_next):
 
 
 for r in (auth.router, users.router, dashboard.router, agreements.router, review.router, library.router, workflow.router,
-          assistant.router, ops.router, pharma.router, drafting.router, repository.router):
+          assistant.router, ops.router, pharma.router, drafting.router, repository.router, requests.router, tracker.router,
+          compare.router):
     app.include_router(r, prefix=settings.API_PREFIX)
 
 

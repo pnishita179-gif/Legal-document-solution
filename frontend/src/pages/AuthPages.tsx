@@ -62,9 +62,9 @@ function Shell({ title, subtitle, children }: { title: string; subtitle: string;
 const loginSchema = z.object({ email: z.string().min(3, "Enter your email").regex(/^[^@\s]+@[^@\s]+\.[^@\s]+$/, "Enter a valid email"), password: z.string().min(1, "Enter your password") });
 
 const DEMO = [
-  ["Super Admin", "admin@lexora.demo"], ["Legal Admin", "legal.admin@lexora.demo"], ["Legal Reviewer", "arjun.mehta@lexora.demo"],
-  ["Finance Reviewer", "priya.sharma@lexora.demo"], ["Procurement Reviewer", "rahul.verma@lexora.demo"],
-  ["Management Approver", "sanjay.iyer@lexora.demo"], ["Department User", "meera.joshi@lexora.demo"],
+  ["Super Admin", "admin@lexora.demo"], ["Legal Head (Legal Admin)", "legal.admin@lexora.demo"], ["Legal Reviewer", "arjun.mehta@lexora.demo"],
+  ["Finance Reviewer", "priya.sharma@lexora.demo"], ["Procurement Reviewer", "rahul.verma@lexora.demo"], ["Compliance Reviewer", "anita.desai@lexora.demo"],
+  ["Management (monitors)", "sanjay.iyer@lexora.demo"], ["Business owner (Department User)", "meera.joshi@lexora.demo"],
 ];
 
 export function LoginPage() {

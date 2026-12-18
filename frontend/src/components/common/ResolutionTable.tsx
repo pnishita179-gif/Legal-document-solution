@@ -113,7 +113,7 @@ export default function ResolutionTable({ agreementId, versionId, canOverride, o
                   <td className="px-3 py-3"><ResolutionBadge status={r.ai_status} /><div className="mt-1"><ModeBadge mode={r.mode} /></div></td>
                   <td className="px-3 py-3"><Confidence value={r.confidence} /></td>
                   <td className="px-3 py-3"><Badge>{r.word_status.replace("_", " ")}</Badge></td>
-                  <td className="px-3 py-3">{r.human_status ? <div><Badge tone="dark"><ShieldCheck className="h-3 w-3" />{r.human_status}</Badge><p className="mt-1 max-w-[180px] text-xs text-slate-500">{r.human_reason}</p></div> : <span className="text-xs text-slate-400">Not verified</span>}</td>
+                  <td className="px-3 py-3">{r.human_status ? <div><Badge tone="dark" dot={false}><ShieldCheck className="h-3 w-3" />{r.human_status}</Badge><p className="mt-1 max-w-[180px] text-xs text-slate-500">{r.human_reason}</p></div> : <span className="text-xs text-slate-400">Not verified</span>}</td>
                   <td className="sticky right-0 border-l bg-white px-3 py-3 shadow-[-6px_0_8px_-6px_rgba(15,23,42,0.12)]"><div className="flex flex-col items-start gap-1">
                     {canOverride && <Button size="sm" variant="secondary" onClick={() => { setOv(r); setOvStatus(r.ai_status); }}>Verify / override</Button>}
                     <Button size="sm" variant="ghost" onClick={() => setHist(r.id)}><History /> History</Button>

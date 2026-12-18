@@ -114,6 +114,7 @@ class CommentIn(BaseModel):
     referenced_text: str | None = None
     clause_ref: str | None = None
     is_mandatory: bool = True
+    is_objection: bool = False
 
 
 class ReplyIn(BaseModel):
@@ -141,6 +142,11 @@ class CompareIn(BaseModel):
     base_version_id: uuid.UUID
     target_version_id: uuid.UUID
     refresh: bool = False
+
+
+class SignOffIn(BaseModel):
+    decision: str = Field(pattern="^(approve|changes_requested|skip)$")
+    comment: str = Field(default="", max_length=4000)
 
 
 class TransitionIn(BaseModel):
@@ -257,3 +263,78 @@ class ChatIn(BaseModel):
 
 class SummaryRegenerateIn(BaseModel):
     summary_type: str = Field(default="detailed", pattern="^(concise|detailed)$")
+
+
+class ContractRequestIn(BaseModel):
+    title: str = Field(default="", max_length=255)
+    contract_type: str = Field(default="", max_length=60)
+    counterparty: str = Field(default="", max_length=255)
+    our_entity: str = Field(default="", max_length=255)
+    contract_value: float | None = Field(default=None, ge=0)
+    currency: str = Field(default="INR", max_length=3)
+    value_not_applicable: bool = False
+    purpose: str = Field(default="", max_length=8000)
+    jurisdiction: str = Field(default="", max_length=120)
+    required_by: date | None = None
+    notes: str = Field(default="", max_length=8000)
+    department_id: uuid.UUID | None = None
+    submit: bool = False
+
+
+class RequestDecisionIn(BaseModel):
+    action: str = Field(pattern="^(accept|more_info|decline)$")
+    note: str = Field(default="", max_length=4000)
+
+
+class NoteIn(BaseModel):
+    note: str = Field(default="", max_length=4000)
+
+
+KIND = "^(deliverable|payment|report|notice|obligation)$"
+PARTY = "^(us|counterparty)$"
+RECURS = "^(none|monthly|quarterly|half_yearly|yearly)$"
+
+
+class ObligationIn(BaseModel):
+    title: str = Field(min_length=3, max_length=255)
+    owner_id: uuid.UUID
+    due_date: date | None = None
+    kind: str = Field(default="obligation", pattern=KIND)
+    party: str = Field(default="us", pattern=PARTY)
+    recurrence: str = Field(default="none", pattern=RECURS)
+    clause_ref: str | None = Field(default=None, max_length=40)
+    note: str = Field(default="", max_length=4000)
+
+
+class ObligationUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=255)
+    owner_id: uuid.UUID | None = None
+    due_date: date | None = None
+    kind: str | None = Field(default=None, pattern=KIND)
+    party: str | None = Field(default=None, pattern=PARTY)
+    recurrence: str | None = Field(default=None, pattern=RECURS)
+    note: str | None = Field(default=None, max_length=4000)
+    status: str | None = Field(default=None, pattern="^(open|dismissed)$")
+
+
+class ObjectionDecisionIn(BaseModel):
+    action: str = Field(pattern="^(accept|overrule|withdraw|reopen)$")
+    note: str = Field(default="", max_length=4000)
+
+
+class ObjectionUpdateIn(BaseModel):
+    owner_id: uuid.UUID
+
+
+class CycleIn(BaseModel):
+    reason: str = Field(pattern="^(renewal|amendment)$")
+    note: str = Field(default="", max_length=4000)
+
+
+class NewEndDateIn(BaseModel):
+    new_expiry_date: date | None
+
+
+class CycleEndIn(BaseModel):
+    outcome: str = Field(pattern="^(not_renewed|withdrawn)$")
+    note: str = Field(min_length=1, max_length=4000)

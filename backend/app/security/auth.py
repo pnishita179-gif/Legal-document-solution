@@ -12,13 +12,13 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.errors import Forbidden, NotFound
-from app.models import Agreement, ReviewAssignment, User, UserSession
+from app.models import Agreement, ApprovalTask, Obligation, ReviewAssignment, User, UserSession
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -99,7 +99,8 @@ def agreement_access_filter(user: User):
     if "agreements.read_all" in user.permission_codes:
         return None
     assigned = select(ReviewAssignment.agreement_id).where(ReviewAssignment.reviewer_id == user.id)
-    conds = [Agreement.owner_id == user.id, Agreement.assigned_reviewer_id == user.id, Agreement.id.in_(assigned)]
+    conds = [Agreement.owner_id == user.id, Agreement.assigned_reviewer_id == user.id, Agreement.id.in_(assigned),
+             Agreement.id.in_(_signoff_agreements(user)), Agreement.id.in_(_owned_obligations(user))]
     if user.department_id:
         conds.append(Agreement.department_id == user.department_id)
     return or_(*conds)
@@ -112,8 +113,25 @@ def can_access_agreement(db: Session, user: User, agreement: Agreement) -> bool:
         return True
     if user.department_id and agreement.department_id == user.department_id:
         return True
-    return db.scalar(select(ReviewAssignment.id).where(ReviewAssignment.agreement_id == agreement.id,
-                                                       ReviewAssignment.reviewer_id == user.id).limit(1)) is not None
+    if db.scalar(select(ReviewAssignment.id).where(ReviewAssignment.agreement_id == agreement.id,
+                                                   ReviewAssignment.reviewer_id == user.id).limit(1)) is not None:
+        return True
+    if db.scalar(_owned_obligations(user).where(Obligation.agreement_id == agreement.id).limit(1)) is not None:
+        return True
+    return db.scalar(_signoff_agreements(user).where(ApprovalTask.agreement_id == agreement.id).limit(1)) is not None
+
+
+def _owned_obligations(user: User):
+    """Contracts where the user is responsible for an obligation that is being tracked."""
+    return select(Obligation.agreement_id).where(Obligation.owner_id == user.id, Obligation.status.in_(["open", "done"]))
+
+
+def _signoff_agreements(user: User):
+    """Agreements where the user is (or, for an open role-wide sign-off, may be) a Finance or business owner approver."""
+    return select(ApprovalTask.agreement_id).where(or_(
+        ApprovalTask.approver_id == user.id,
+        and_(ApprovalTask.approver_id.is_(None), ApprovalTask.status == "pending", ApprovalTask.approver_role.in_(user.role_names),
+             ApprovalTask.approver_role != "Department User")))  # business owners already see their department's agreements
 
 
 def get_agreement_for(db: Session, user: User, agreement_id) -> Agreement:

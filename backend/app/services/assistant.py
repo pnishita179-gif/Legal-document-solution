@@ -24,7 +24,7 @@ log = logging.getLogger("lexora")
 
 SUGGESTED = ["Summarize this agreement.", "What are the major risks?", "What are the termination conditions?",
              "Compare Version 1 and Version 2.", "Which reviewer comments are pending?",
-             "Has the vendor addressed the finance team's comments?", "Find agreements expiring in the next 30 days.",
+             "Has the vendor addressed the finance team's comments?", "Find agreements expiring in the next 30 days.", "Which supplier agreements renew in the next 90 days?",
              "Compare this agreement against our standard vendor agreement.", "Show agreements containing unlimited liability."]
 
 
@@ -41,24 +41,64 @@ def _link(ag: Agreement, tab: str | None = None) -> dict:
             "link": f"/agreements/{ag.id}" + (f"?tab={tab}" if tab else "")}
 
 
+# Words in a question that narrow a date question to a kind of contract ("Which supplier agreements renew ...").
+TYPE_WORDS: dict[str, tuple[str, ...]] = {
+    "supplier": ("supply", "vendor", "procurement", "manufactur", "loan licence", "testing laboratory"),
+    "supply": ("supply",), "vendor": ("vendor", "procurement"), "manufactur": ("manufactur", "loan licence"),
+    "cmo": ("manufactur",), "distribut": ("distribut", "c&f", "stockist"), "c&f": ("c&f",), "logistic": ("logistic",),
+    "nda": ("nda",), "cda": ("nda",), "confidential": ("nda",), "licen": ("licen",), "hcp": ("hcp", "speaker", "cme"),
+    "service": ("service",), "lease": ("lease",), "it ": ("it / software",), "software": ("software",), "quality": ("quality",),
+}
+
+
+def _dated_agreements(db: Session, user: User, ql: str) -> dict | None:
+    kind = "renew" if "renew" in ql else "notice" if re.search(r"notice (period|deadline)", ql) else "expir" if "expir" in ql else None
+    if not kind:
+        return None
+    m = re.search(r"(?:in|within)\s+(?:the\s+)?(?:next\s+)?(\d+)\s+(day|week|month|year)s?", ql)
+    if not m and not re.search(r"\b(agreements|contracts|which|any)\b", ql):
+        return None
+    n, unit = (int(m.group(1)), m.group(2)) if m else (30, "day")
+    days = n * {"day": 1, "week": 7, "month": 30, "year": 365}[unit]
+    today = date.today()
+    limit = today + timedelta(days=days)
+
+    def when(a: Agreement):
+        if kind == "renew":
+            return a.renewal_date or (a.expiry_date if a.renewal_type else None)
+        if kind == "notice":
+            return a.termination_notice_deadline
+        return a.expiry_date
+
+    rows = [a for a in _visible_agreements(db, user) if when(a) and today <= when(a) <= limit]
+    words = [w for w in TYPE_WORDS if w in ql + " "]
+    if words:
+        needles = {x for w in words for x in TYPE_WORDS[w]}
+        rows = [a for a in rows if any(x in f"{a.agreement_type} {a.counterparty_role or ''}".lower() for x in needles)]
+    rows.sort(key=when)
+    verb = {"renew": "renew", "notice": "reach their termination notice deadline", "expir": "expire"}[kind]
+    label = {"renew": "renews", "notice": "notice deadline", "expir": "expires"}[kind]
+    span = f"{n} {unit}{'s' if n != 1 else ''}"
+    # Name the kind of contract the way the question did ("distribution", not the stem "distribut").
+    said = [re.search(rf"\b{re.escape(w.strip())}\w*", ql) for w in words]
+    scope = f"{' / '.join(dict.fromkeys(m.group(0) for m in said if m))} " if words else ""
+    if not rows:
+        return {"intent": f"{kind}_window", "answer": f"No {scope}agreements you can access {verb} in the next {span}.", "sources": [], "verified": True}
+    lines = [f"- **{a.title}** ({a.agreement_code}, {a.agreement_type}): {label} {when(a).strftime('%d %B %Y')}"
+             + ("" if a.dates_verified else " · date not yet verified") for a in rows]
+    return {"intent": f"{kind}_window", "answer": f"{len(rows)} {scope}agreement(s) {verb} in the next {span}:" + chr(10) + chr(10).join(lines),
+            "sources": [_link(a) for a in rows], "verified": True}
+
+
 def structured_answer(db: Session, user: User, q: str, agreement: Agreement | None) -> dict | None:
     ql = q.lower()
     g = guard_answer(q, agreement)
     if g:
         return g
-    # agreements expiring in N days
-    m = re.search(r"expir\w*\s+(?:in|within)\s+(?:the\s+)?(?:next\s+)?(\d+)\s+days", ql)
-    if m or ("expir" in ql and re.search(r"\b(agreements|contracts)\b", ql)):
-        n = int(m.group(1)) if m else 30
-        limit = date.today() + timedelta(days=n)
-        rows = [a for a in _visible_agreements(db, user) if a.expiry_date and date.today() <= a.expiry_date <= limit]
-        rows.sort(key=lambda a: a.expiry_date)
-        if not rows:
-            return {"intent": "expiring", "answer": f"No agreements you can access expire in the next {n} days.", "sources": [], "verified": True}
-        lines = [f"- **{a.title}** ({a.agreement_code}) — expires {a.expiry_date.isoformat()}"
-                 + ("" if a.dates_verified else " · date not yet verified") for a in rows]
-        return {"intent": "expiring", "answer": f"{len(rows)} agreement(s) expire in the next {n} days:\n" + "\n".join(lines),
-                "sources": [_link(a) for a in rows], "verified": True}
+    # agreements expiring / renewing / reaching their notice deadline in the next N days, weeks or months
+    dated = _dated_agreements(db, user, ql)
+    if dated:
+        return dated
     if "unlimited liability" in ql and ("show" in ql or "agreements" in ql or "which" in ql):
         vis = {a.id: a for a in _visible_agreements(db, user)}
         hits = {}
@@ -296,9 +336,11 @@ def _portfolio_context(db: Session, user: User) -> str:
     rows = sorted(_visible_agreements(db, user), key=lambda a: a.title)
     lines = [f"{a.title} | {a.agreement_code} | {a.agreement_type} | {a.counterparty or '-'} | {a.status.replace('_', ' ')} | "
              f"risk {a.risk_level or 'not scored'}{f' {a.risk_score:g}' if a.risk_score is not None else ''} | "
-             f"effective {_d(a.effective_date)} | expiry {_d(a.expiry_date)}" for a in rows]
+             f"effective {_d(a.effective_date)} | expiry {_d(a.expiry_date)} | "
+             f"renewal {_d(a.renewal_date) if a.renewal_date else 'none'}{f' ({a.renewal_type})' if a.renewal_type else ''} | "
+             f"notice deadline {_d(a.termination_notice_deadline)}" for a in rows]
     return (f"TODAY: {_d(date.today())}\nCONTRACTS THE USER CAN ACCESS "
-            "(title | id | type | counterparty | status | risk | effective | expiry):\n" + "\n".join(lines))
+            "(title | id | type | counterparty | status | risk | effective | expiry | renewal | notice deadline):\n" + "\n".join(lines))
 
 
 def _plain(text: str) -> str:
@@ -307,8 +349,8 @@ def _plain(text: str) -> str:
     return re.sub(r"\s*\[\d+\]", "", "\n".join(keep)).strip()
 
 
-def _emit(text: str, mode: str) -> Iterator[dict]:
-    yield {"type": "meta", "sources": [], "mode": mode, "intent": "answer"}
+def _emit(text: str, mode: str, sources: list[dict] | None = None) -> Iterator[dict]:
+    yield {"type": "meta", "sources": sources or [], "mode": mode, "intent": "answer"}
     for part in re.split(r"(\s+)", text):
         yield {"type": "token", "text": part}
     yield {"type": "done", "verified": True, "content": text}
@@ -326,6 +368,12 @@ def answer_stream(db: Session, user: User, question: str, agreement: Agreement |
         return
     if agreement is not None and not can_access_agreement(db, user, agreement):
         yield from _emit("You do not have access to the selected agreement.", "rules")
+        return
+    # Date questions (renew / expire / notice deadline in the next N days) are answered from the stored dates,
+    # never by the model: an exact list is what the user needs, and the model was misreading the date window.
+    dated = _dated_agreements(db, user, question.lower())
+    if dated:
+        yield from _emit(dated["answer"], "rules", dated["sources"])
         return
 
     if ai_mode() == "watsonx":

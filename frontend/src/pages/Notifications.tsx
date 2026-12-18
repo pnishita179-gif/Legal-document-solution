@@ -9,7 +9,7 @@ import type { Notification, Paged } from "@/types";
 import { cn, fmtDate, titleCase } from "@/utils/format";
 
 export const NOTIFICATION_TYPES = ["processing_complete", "processing_failed", "review_assignment", "new_comment", "high_risk", "unresolved_comments", "revised_upload", "signed_copy_check",
-  "approval_request", "approval_decision", "review_deadline", "review_overdue", "contract_expiry", "renewal_deadline"];
+  "approval_request", "approval_decision", "review_deadline", "review_overdue", "contract_expiry", "renewal_deadline", "objection", "obligation_due"];
 
 export default function Notifications() {
   const nav = useNavigate();

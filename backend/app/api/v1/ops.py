@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.errors import BadRequest, NotFound
 from app.document_processing.pdf import ocr_available
-from app.models import (AIProcessingRun, Agreement, AuditLog, ClauseLibrary, ContractReminder, KnowledgeDocument, Notification,
+from app.models import (AIProcessingRun, Agreement, AuditLog, ClauseLibrary, ContractReminder, KnowledgeDocument, Notification, Obligation,
                         SystemSetting, User)
 from app.schemas.requests import SettingIn
 from app.schemas.serializers import agreement_out, iso, page
@@ -80,6 +80,10 @@ def calendar(start: date | None = None, end: date | None = None, db: Session = D
                 events.append({"date": d.isoformat(), "type": kind, "agreement_id": str(a.id), "title": a.title, "code": a.agreement_code,
                                "verified": a.dates_verified or kind == "review_deadline", "risk_level": a.risk_level,
                                "days_left": (d - date.today()).days})
+    for o in db.scalars(select(Obligation).where(Obligation.status == "open", Obligation.due_date >= start, Obligation.due_date <= end,
+                                                 Obligation.agreement_id.in_(stmt.with_only_columns(Agreement.id)))).unique().all():
+        events.append({"date": o.due_date.isoformat(), "type": "obligation", "agreement_id": str(o.agreement_id), "title": o.title,
+                       "code": o.agreement.agreement_code, "verified": True, "risk_level": None, "days_left": (o.due_date - date.today()).days})
     reminders = db.scalars(select(ContractReminder).where(ContractReminder.remind_on >= start, ContractReminder.remind_on <= end)).all()
     visible = {e["agreement_id"] for e in events} | ({str(a.id) for a in db.scalars(stmt).unique().all()})
     return {"events": sorted(events, key=lambda e: e["date"]),

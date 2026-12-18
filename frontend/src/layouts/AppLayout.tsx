@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Bell, Bot, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, FilePlus2, FileStack, FlaskConical, FolderOpen, Inbox, LayoutDashboard, Library,
+  Bell, Bot, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, ClipboardList, FilePlus2, FileStack, FlaskConical, FolderOpen, Inbox, LayoutDashboard, Library, ListChecks,
   LogOut, Menu as MenuIcon, PieChart, Scale, Search, Settings, ShieldCheck, Upload, UserCircle, X,
 } from "lucide-react";
 import { Badge, Button, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Popover, Tooltip } from "@/components/ui";
@@ -12,12 +12,15 @@ import { api } from "@/services/api";
 import { useDebounce, useSystemStatus } from "@/hooks";
 import { allowed, SECTIONS, type SectionTab } from "@/routes/sections";
 import type { Agreement, Notification, Paged } from "@/types";
+import HelpCenter, { WelcomeCard } from "@/components/help/HelpCenter";
+import { PAGE_HINTS } from "@/components/help/content";
 import { cn, relTime } from "@/utils/format";
 
 interface NavItem { to: string; label: string; icon: ReactNode; perm?: string; show?: (can: (p: string) => boolean) => boolean; children?: SectionTab[] }
 const NAV: { section: string; items: NavItem[] }[] = [
   { section: "Daily work", items: [
     { to: "/", label: "Home", icon: <LayoutDashboard /> },
+    { to: "/requests", label: "Contract requests", icon: <ClipboardList /> },
     { to: "/agreements", label: "Agreements", icon: <FileStack /> },
     { to: "/repository", label: "Repository", icon: <FolderOpen /> },
     { to: "/upload", label: "Upload", icon: <Upload />, perm: "agreements.create" },
@@ -27,6 +30,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
   ] },
   { section: "Review & insight", items: [
     { to: "/review", label: "Review tools", icon: <ShieldCheck />, children: SECTIONS.review.tabs },
+    { to: "/tracker", label: "Tracker", icon: <ListChecks />, children: SECTIONS.tracker.tabs },
     { to: "/calendar", label: "Calendar", icon: <CalendarDays /> },
     { to: "/reports", label: "Reports", icon: <PieChart />, perm: "reports.read" },
   ] },
@@ -72,6 +76,12 @@ const PAGES: { to: string; label: string; where: string; words: string; perm?: s
 ];
 const WORDS: Record<string, string> = {
   "/review/compare": "compare comparison versions version diff difference redline changes v1 v2 v3 revised",
+  "/review/compare-contracts": "compare contracts agreements side by side across two different summary summaries clauses benchmark",
+  "/review/clause-across": "clause across all contracts repository liability payment termination indemnity governing law every agreement",
+  "/tracker/objections": "objection objections disagree concern finance compliance blocked",
+  "/tracker/comments": "open comments pending unresolved",
+  "/tracker/obligations": "obligation obligations deliverable deliverables payment report owner due task",
+  "/tracker/renewals": "renewal renewals renew amendment expiry expiring extend notice",
   "/library/clauses": "clause bank clauses standard wording fallback library playbook",
   "/library/templates": "template templates standard draft format",
   "/library/knowledge": "policy policies guidance knowledge rules sop",
@@ -215,13 +225,13 @@ export default function AppLayout() {
               {(!collapsed || isMobile) ? <p className="mb-2.5 px-3 text-[0.6875rem] font-bold uppercase tracking-[0.16em] text-sidebar-muted/70">{s.section}</p> : <div className="mx-2 mb-3 h-px bg-white/[0.06]" />}
               {items.map((i) => {
                 const link = (
-                  <NavLink key={i.to} to={i.to} end={i.to === "/"} onClick={() => setMobile(false)}
+                  <NavLink key={i.to} to={i.to} end={i.to === "/"} onClick={() => setMobile(false)} title={collapsed && !isMobile ? undefined : PAGE_HINTS[i.to]}
                     className={({ isActive }) => cn("relative mb-0.5 flex items-center gap-3.5 rounded-xl px-3.5 py-2.5 text-[0.9375rem] font-medium transition-all [&_svg]:size-[1.25rem] [&_svg]:shrink-0",
                       isActive ? "bg-sidebar-active text-white before:absolute before:-left-3.5 before:top-2.5 before:bottom-2.5 before:w-[3px] before:rounded-r-full before:bg-gold [&_svg]:text-gold" : "text-slate-400 hover:bg-white/[0.05] hover:text-white", collapsed && !isMobile && "justify-center px-0")}>
                     {i.icon}{(!collapsed || isMobile) && <span className="truncate">{i.label}</span>}
                   </NavLink>
                 );
-                if (collapsed && !isMobile) return <Tooltip key={i.to} content={i.label}>{link}</Tooltip>;
+                if (collapsed && !isMobile) return <Tooltip key={i.to} content={<><b>{i.label}</b>{PAGE_HINTS[i.to] && <span className="mt-0.5 block font-normal opacity-80">{PAGE_HINTS[i.to]}</span>}</>}>{link}</Tooltip>;
                 const kids = (i.children ?? []).filter((t) => allowed(t, can));
                 if (!kids.length) return link;
                 const open = !closedGroups.includes(i.to) || pathname.startsWith(i.to + "/");
@@ -235,11 +245,14 @@ export default function AppLayout() {
                       </button>
                     </div>
                     {open && (
-                      <div className="mb-2 ml-[1.6rem] border-l border-white/10 pl-3">
+                      <div className="mb-2 ml-[1.55rem] mt-1 space-y-0.5 border-l border-white/[0.12] pl-3">
                         {kids.map((t) => (
-                          <NavLink key={t.path} to={t.path} onClick={() => setMobile(false)}
-                            className={({ isActive }) => cn("block rounded-lg px-3 py-1.5 text-[0.875rem] transition-colors", isActive ? "bg-white/[0.07] font-medium text-white" : "text-slate-400 hover:text-white")}>
-                            {t.label}
+                          <NavLink key={t.path} to={t.path} onClick={() => setMobile(false)} title={PAGE_HINTS[t.path]}
+                            className={({ isActive }) => cn(
+                              "relative flex items-center rounded-lg px-3 py-[0.45rem] text-[0.875rem] transition-colors",
+                              "before:absolute before:-left-[13px] before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full",
+                              isActive ? "bg-white/[0.08] font-medium text-white before:bg-gold" : "text-slate-400 hover:bg-white/[0.04] hover:text-white before:bg-transparent")}>
+                            <span className="truncate">{t.label}</span>
                           </NavLink>
                         ))}
                       </div>
@@ -270,10 +283,11 @@ export default function AppLayout() {
           <div className="flex flex-1 justify-center px-2"><GlobalSearch /></div>
           {sys?.ai_mode === "demo" && (
             <Tooltip content="IBM watsonx.ai is not connected, so AI summaries and answers use simpler built-in logic. Reading documents, comparing versions and risk rules work normally.">
-              <span><Badge tone="amber" className="hidden sm:inline-flex"><FlaskConical className="h-3 w-3" /> AI demo mode</Badge></span>
+              <span><Badge tone="amber" dot={false} className="hidden sm:inline-flex"><FlaskConical className="h-3 w-3" /> AI demo mode</Badge></span>
             </Tooltip>
           )}
           {can("agreements.create") && <Button onClick={() => nav("/upload")} className="hidden sm:inline-flex"><Upload /> Upload</Button>}
+          <HelpCenter />
           <NotificationBell />
           <Menu>
             <MenuTrigger asChild>
@@ -294,6 +308,7 @@ export default function AppLayout() {
           </Menu>
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto"><Outlet /></main>
+        <WelcomeCard />
       </div>
     </div>
   );

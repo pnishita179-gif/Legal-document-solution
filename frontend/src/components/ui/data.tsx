@@ -150,18 +150,18 @@ export function PageHeader({ title, description, actions, badge }: { title: stri
         <div className="flex items-center gap-2"><h1 className="font-display text-[1.75rem] font-extrabold tracking-tight text-slate-900">{title}</h1>{badge}</div>
         {description && <p className="mt-2 max-w-3xl text-[0.9375rem] text-slate-500">{description}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-nowrap">{actions}</div>}
     </div>
   );
 }
 
-export function KpiCard({ label, value, icon, tone = "text-primary bg-primary-soft", hint, onClick, accent = "from-primary to-violet-500" }: {
+export function KpiCard({ label, value, icon, tone = "text-primary bg-primary-soft", hint, onClick, accent }: {
   label: string; value: ReactNode; icon: ReactNode; tone?: string; hint?: ReactNode; onClick?: () => void; accent?: string;
 }) {
   return (
     <button type="button" onClick={onClick} disabled={!onClick}
       className="group relative flex w-full flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-6 text-left shadow-card transition-all duration-200 enabled:hover:-translate-y-1 enabled:hover:border-primary/25 enabled:hover:shadow-lift disabled:cursor-default">
-      <span className={cn("absolute inset-x-0 top-0 h-1 bg-gradient-to-r opacity-80", accent)} />
+      {accent && <span aria-hidden className={cn("absolute inset-x-0 top-0 h-[3px]", accent)} />}
       <div className="flex items-center justify-between gap-3">
         <p className="truncate text-[0.8125rem] font-semibold uppercase tracking-wider text-slate-500">{label}</p>
         <div className={cn("flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset ring-black/5 [&_svg]:size-[1.35rem]", tone)}>{icon}</div>

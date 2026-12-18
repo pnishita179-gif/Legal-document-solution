@@ -9,7 +9,9 @@ import { api } from "@/services/api";
 import { DraftNote } from "./DraftNote";
 import { FilterChip, SearchBox, Segmented } from "@/components/common/FilterChip";
 import { useAction } from "@/hooks";
-import type { AgreementDetail, Comment, Risk } from "@/types";
+import { CycleHistory, OBJECTION, TRACKING_KEYS } from "@/components/common/tracking";
+import type { AgreementDetail, ApprovalChain, Comment, Risk } from "@/types";
+import { ApprovalChainView } from "@/components/common/ApprovalChain";
 import { catLabel, fileSize, fmtDate, relTime, titleCase } from "@/utils/format";
 
 type Locate = (ids: string[]) => void;
@@ -34,6 +36,12 @@ export function OverviewTab({ ag, versionId, onLocate, clauseMap }: { ag: Agreem
           <div key={k} className="rounded-md border bg-white px-3 py-2"><p className="text-[0.6875rem] font-medium uppercase text-slate-400">{k}</p><p className="truncate text-sm font-medium">{v}</p></div>))}
       </div>
       <DraftNote agreementId={ag.id} />
+      {ag.request && <Card className="border-indigo-100 bg-indigo-50/40"><CardBody className="py-3 text-[0.8125rem] text-slate-700">
+        <p><b>Raised as contract request {ag.request.request_code}</b>{ag.request.requester && <> by {ag.request.requester}</>}
+          {ag.request.required_by && <> · needed by <b>{fmtDate(ag.request.required_by)}</b></>}
+          {ag.request.contract_value != null && <> · value {ag.request.currency} {ag.request.contract_value.toLocaleString("en-IN")}</>}
+          {ag.request.jurisdiction && <> · {ag.request.jurisdiction}</>}</p>
+        <p className="mt-1 text-slate-600">{ag.request.purpose}</p></CardBody></Card>}
       {ag.blockers.length > 0 && <Card className="border-amber-200 bg-amber-50/50"><CardBody className="py-3 text-sm text-amber-900"><b>Approval blockers:</b> {ag.blockers.length} item(s) — {ag.blockers.slice(0, 4).map((b) => b.title).join("; ")}</CardBody></Card>}
       <Card>
         <CardHeader title="Extracted information" description="Every value links to its supporting source text. Missing information is shown as not found — never inferred." />
@@ -105,6 +113,13 @@ export function SummaryTab({ versionId, canRegenerate }: { versionId: string; ca
         <Card><CardBody className="space-y-4">
           <div><p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Purpose</p><p className="text-sm text-slate-800">{c?.purpose}</p></div>
           <Section title="Parties" items={c?.parties} />
+          {(c?.term || c?.contract_value || c?.governing_law) && (
+            <div className="grid gap-3 sm:grid-cols-3">
+              {([["Term", c?.term], ["Value", c?.contract_value], ["Governing law", c?.governing_law]] as const).map(([k, v]) => (
+                <div key={k} className="rounded-lg bg-slate-50 px-3 py-2"><p className="text-[0.6875rem] font-semibold uppercase tracking-wide text-slate-500">{k}</p>
+                  <p className="mt-0.5 text-sm text-slate-800">{v ?? "—"}</p></div>))}
+            </div>)}
+          <Section title="Key deliverables" items={c?.key_deliverables} />
           <div className="grid gap-4 md:grid-cols-2">
             <Section title="Key commercial terms" items={c?.key_commercial_terms} /><Section title="Financial commitments" items={c?.financial_commitments} />
             <Section title="Important dates" items={c?.important_dates} /><Section title="Major contractual risks" items={c?.major_risks} />
@@ -204,7 +219,7 @@ export function RisksTab({ versionId, canVerify, onLocate }: { versionId: string
         <Disclaimer>{d.disclaimer}</Disclaimer>
         <div className="flex items-center gap-2">
           <FilterChip label="Severity" value={sev} onChange={setSev}
-            options={[{ value: "High", label: "High", dot: "#ef4444" }, { value: "Medium", label: "Medium", dot: "#f59e0b" }, { value: "Low", label: "Low", dot: "#22c55e" }]} />
+            options={[{ value: "High", label: "High", dot: "#B4473C" }, { value: "Medium", label: "Medium", dot: "#C48B2E" }, { value: "Low", label: "Low", dot: "#3D8B66" }]} />
           {canVerify && <Button size="sm" variant="secondary" className="ml-auto" onClick={() => setAdd(true)}>Add manual finding</Button>}
         </div>
         <div className="space-y-3">{d.findings.filter((f) => !sev || f.severity === sev).map((r) => <RiskCard key={r.id} r={r} canVerify={canVerify} onLocate={onLocate} />)}
@@ -229,6 +244,7 @@ function CommentItem({ c, onLocate, canComment }: { c: Comment; onLocate: Locate
   const [reply, setReply] = useState("");
   const [open, setOpen] = useState(false);
   const send = useAction(() => api.post(`/comments/${c.id}/replies`, { text: reply }), { success: "Reply posted", invalidate: [["comments"]], onSuccess: () => { setReply(""); setOpen(false); } });
+  const mark = useAction(() => api.post(`/comments/${c.id}/objection`), { success: "Now tracked as an objection", invalidate: TRACKING_KEYS });
   return (
     <Card><div className="space-y-2 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -239,6 +255,7 @@ function CommentItem({ c, onLocate, canComment }: { c: Comment; onLocate: Locate
         <Badge tone={c.word_status === "resolved" ? "green" : c.word_status === "open" ? "neutral" : "amber"}>Word: {c.word_status}</Badge>
         {c.in_table && <Badge>In table</Badge>}{c.carried_from_id && <Badge>Carried from earlier version</Badge>}
         {c.version_number && <Badge>v{c.version_number}</Badge>}
+        {c.objection && <Badge tone={OBJECTION[c.objection.status].tone}>Objection: {OBJECTION[c.objection.status].label.toLowerCase()}</Badge>}
       </div>
       <p className="text-sm text-slate-800">{c.text}</p>
       {c.referenced_text && <button onClick={() => onLocate(c.paragraph_ids)} className="block w-full rounded bg-yellow-50 px-3 py-1.5 text-left text-[0.8125rem] text-slate-600 hover:bg-yellow-100">
@@ -251,7 +268,8 @@ function CommentItem({ c, onLocate, canComment }: { c: Comment; onLocate: Locate
         </ul>)}
       {canComment && (open ? (
         <div className="flex gap-2"><Input value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Write a reply" autoFocus /><Button size="sm" disabled={!reply.trim()} loading={send.isPending} onClick={() => send.mutate(undefined)}>Reply</Button></div>
-      ) : <Button size="sm" variant="ghost" onClick={() => setOpen(true)}><Reply /> Reply</Button>)}
+      ) : <div className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => setOpen(true)}><Reply /> Reply</Button>
+        {c.can_mark_objection && <Button size="sm" variant="ghost" loading={mark.isPending} onClick={() => mark.mutate(undefined)}>Track as objection</Button>}</div>)}
     </div></Card>
   );
 }
@@ -349,7 +367,7 @@ export function TemplateTab({ versionId }: { versionId: string }) {
       {q.data.items.map((d) => (
         <Card key={d.id}><div className="space-y-2 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2"><Badge tone={d.deviation_type === "missing_mandatory" ? "red" : d.deviation_type === "additional" ? "blue" : "amber"}>{titleCase(d.deviation_type)}</Badge>
-            <span className="text-sm font-medium">{catLabel(d.category)}</span>{d.requires_legal_approval && <Badge tone="red"><ShieldCheck className="h-3 w-3" />Legal approval required</Badge>}<ModeBadge mode={d.mode} />
+            <span className="text-sm font-medium">{catLabel(d.category)}</span>{d.requires_legal_approval && <Badge tone="red" dot={false}><ShieldCheck className="h-3 w-3 text-risk-high" />Legal approval required</Badge>}<ModeBadge mode={d.mode} />
             {d.similarity != null && <span className="text-xs text-slate-400">{Math.round(d.similarity * 100)}% similar</span>}</div>
           <div className="grid gap-2 md:grid-cols-2">
             <div><p className="mb-1 text-[0.6875rem] font-semibold uppercase text-slate-500">Standard {d.template_clause_ref && `(${d.template_clause_ref})`}</p><p className="rounded bg-slate-50 p-2 text-[0.8125rem]">{d.template_text ?? "—"}</p></div>
@@ -363,11 +381,21 @@ export function TemplateTab({ versionId }: { versionId: string }) {
 
 // ---------------------------------------------------------------- approvals & activity
 export function ApprovalsTab({ agreementId }: { agreementId: string }) {
+  const chain = useQuery({ queryKey: ["approval-chain", agreementId], queryFn: () => api.get<ApprovalChain>(`/agreements/${agreementId}/approval-chain`) });
   const q = useQuery({ queryKey: ["approvals", agreementId], queryFn: () => api.get<{ id: string; at: string; actor: string; action: string; from_status: string | null; to_status: string | null; comment: string; warnings: unknown[]; is_system: boolean; version: number | null }[]>(`/agreements/${agreementId}/approvals`) });
   return (
-    <div className="p-4"><ol className="relative space-y-4 border-l-2 border-slate-200 pl-6">{q.data?.map((r) => (
-      <li key={r.id} className="relative"><span className={`absolute -left-[31px] top-1 h-3 w-3 rounded-full border-2 border-white ${r.action === "approved" ? "bg-risk-low" : r.action === "rejected" ? "bg-risk-high" : r.action === "changes_requested" ? "bg-risk-medium" : "bg-primary"}`} />
-        <div className="flex flex-wrap items-center gap-2 text-sm"><b>{r.actor}</b>{r.is_system && <Badge>System</Badge>}<span className="text-slate-600">{titleCase(r.action)}</span>
+    <div className="space-y-4 p-4">
+      <Card><CardBody>
+        <p className="mb-1 text-sm font-semibold">Approval chain</p>
+        <p className="mb-3 text-xs text-slate-500">Finance and the business owner sign off; then the Legal Head gives the final approval.
+          {chain.data && chain.data.waiting_for.length > 0 && <> Waiting for: <b>{chain.data.waiting_for.join(", ")}</b>.</>}</p>
+        {chain.data ? <ApprovalChainView agreementId={agreementId} chain={chain.data} /> : <Skeleton className="h-20" />}
+      </CardBody></Card>
+      <CycleHistory agreementId={agreementId} />
+      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">History</p>
+      <ol className="relative space-y-4 border-l-2 border-slate-200 pl-6">{q.data?.map((r) => (
+      <li key={r.id} className="relative"><span className={`absolute -left-[31px] top-1 h-3 w-3 rounded-full border-2 border-white ${r.action === "approved" || r.action === "signoff" ? "bg-risk-low" : r.action === "rejected" ? "bg-risk-high" : r.action === "changes_requested" ? "bg-risk-medium" : "bg-primary"}`} />
+        <div className="flex flex-wrap items-center gap-2 text-sm"><b>{r.actor}</b>{r.is_system && <Badge>System</Badge>}<span className="text-slate-600">{r.action === "signoff" ? "Sign-off" : titleCase(r.action)}</span>
           {r.from_status && r.to_status && r.from_status !== r.to_status && <span className="flex items-center gap-1"><StatusBadge status={r.from_status} />→<StatusBadge status={r.to_status} /></span>}
           {r.version && <Badge>v{r.version}</Badge>}<span className="text-xs text-slate-400">{fmtDate(r.at, true)}</span></div>
         {r.comment && <p className="mt-1 text-[0.8125rem] text-slate-600">{r.comment}</p>}

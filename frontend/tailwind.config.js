@@ -13,7 +13,7 @@ export default {
         sidebar: { DEFAULT: "#0F2136", hover: "#172D47", muted: "#8DA0B6", active: "#1D3654" },
         page: "#F3F5F8",
         border: "#E2E6EC",
-        risk: { high: "#C2362B", medium: "#C77700", low: "#1E8A5A" },
+        risk: { high: "#B4473C", medium: "#C48B2E", low: "#3D8B66" },
       },
       borderRadius: { "2xl": "12px", xl: "10px", lg: "8px", md: "6px", sm: "4px" },
       boxShadow: {

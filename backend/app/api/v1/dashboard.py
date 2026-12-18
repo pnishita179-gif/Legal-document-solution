@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import (Agreement, ApprovalRecord, AuditLog, CommentResolution, Department, ResolutionHistory, ReviewAssignment, User)
+from app.models import (Agreement, ApprovalRecord, AuditLog, CommentResolution, Department, Obligation, ResolutionHistory,
+                        ReviewAssignment, User)
 from app.schemas.serializers import agreement_out, iso, user_out
 from app.security.auth import agreement_access_filter, get_current_user
 from app.services.taxonomy import family_of
@@ -36,7 +37,7 @@ def _ref(a: Agreement) -> dict:
     return {"agreement_id": str(a.id), "title": a.title, "counterparty": a.counterparty, "code": a.agreement_code}
 
 
-def _focus(ags: list, pend: list, today: date) -> list[dict]:
+def _focus(ags: list, pend: list, duties: list, today: date) -> list[dict]:
     """A short, ranked to-do list for Home: what needs a person now, most urgent first."""
     items = []
     for a in ags:
@@ -52,6 +53,10 @@ def _focus(ags: list, pend: list, today: date) -> list[dict]:
         if p.due_date and p.due_date < today:
             items.append({"kind": "review", "rank": 5, "detail": f"Review overdue, assigned to {p.reviewer.full_name}", "date": iso(p.due_date),
                           "agreement_id": str(p.agreement_id), "title": p.agreement.title, "counterparty": p.agreement.counterparty, "code": p.agreement.agreement_code})
+    for o in duties:
+        if o.due_date < today:
+            items.append({"kind": "obligation", "rank": 5, "detail": f"{o.title}{' (' + o.owner.full_name + ')' if o.owner else ''}",
+                          "date": iso(o.due_date), **_ref(o.agreement)})
     items.sort(key=lambda i: (i["rank"], i["date"] or ""))
     return items[:12]
 
@@ -65,7 +70,7 @@ def _risk_matrix(ags: list) -> list[dict]:
     return [{"family": f, **c} for f, c in sorted(m.items(), key=lambda kv: -sum(kv[1].values()))]
 
 
-def _deadlines(ags: list, pend: list, today: date) -> list[dict]:
+def _deadlines(ags: list, pend: list, duties: list, today: date) -> list[dict]:
     """Dates from two weeks ago to 90 days ahead, for the timeline."""
     lo, hi = today - timedelta(days=14), today + timedelta(days=90)
     out = []
@@ -77,6 +82,10 @@ def _deadlines(ags: list, pend: list, today: date) -> list[dict]:
         if p.due_date and lo <= p.due_date <= hi:
             out.append({"kind": "review", "date": iso(p.due_date), "verified": True, "agreement_id": str(p.agreement_id), "title": p.agreement.title,
                         "counterparty": p.agreement.counterparty, "code": p.agreement.agreement_code, "who": p.reviewer.full_name})
+    for o in duties:
+        if lo <= o.due_date <= hi:
+            out.append({"kind": "obligation", "date": iso(o.due_date), "verified": True, **_ref(o.agreement), "title": o.title,
+                        "who": o.owner.full_name if o.owner else None})
     out.sort(key=lambda x: x["date"])
     return out
 
@@ -140,6 +149,8 @@ def dashboard(date_from: date | None = None, date_to: date | None = None, depart
     recent = sorted(ags, key=lambda a: a.created_at, reverse=True)[:6]
     pend = db.scalars(select(ReviewAssignment).where(ReviewAssignment.agreement_id.in_(ids), ReviewAssignment.status.in_(["pending", "in_progress"]))
                       .order_by(ReviewAssignment.due_date)).all() if ids else []
+    duties = db.scalars(select(Obligation).where(Obligation.agreement_id.in_(ids), Obligation.status == "open",
+                                                 Obligation.due_date.is_not(None))).unique().all() if ids else []
     by_ver = {str(a.current_version_id): a for a in ags if a.current_version_id}
     logs = db.scalars(select(AuditLog).where(AuditLog.entity_id.in_([str(i) for i in ids] + [str(v) for v in cur_versions]))
                       .where(AuditLog.action.notin_(["document.preview", "document.download"]))
@@ -158,8 +169,8 @@ def dashboard(date_from: date | None = None, date_to: date | None = None, depart
                                  "overdue": bool(p.due_date and p.due_date < today), "status": p.status} for p in pend[:8]],
         "activity": [{"at": iso(l.created_at), "actor": l.actor_name, "action": l.action, "entity_type": l.entity_type,
                       "entity_id": l.entity_id, **_activity_target(l.entity_id, by_ag, by_ver)} for l in logs],
-        "focus": _focus(ags, pend, today),
+        "focus": _focus(ags, pend, duties, today),
         "risk_matrix": _risk_matrix(ags),
-        "deadlines": _deadlines(ags, pend, today),
+        "deadlines": _deadlines(ags, pend, duties, today),
         "generated_at": datetime.now().isoformat(),
     }

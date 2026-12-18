@@ -333,6 +333,24 @@ def _judge(bank: ClauseLibrary, cl: DocumentClause) -> dict:
     return {**out, "status": "different"}
 
 
+def check_bank_clause(b: ClauseLibrary, clauses: list[DocumentClause]) -> dict | None:
+    """How the contract's clauses compare with one playbook clause; None when the contract has no such clause and none is expected."""
+    cands, inside = _candidates(clauses, b.category)
+    head = {"bank_clause": {"id": str(b.id), "title": b.title, "category": b.category,
+                            "category_label": CATEGORY_LABELS.get(b.category, b.category), "preferred": b.clause_text,
+                            "fallbacks": b.fallbacks or [], "red_lines": b.red_lines or [], "guidance": b.guidance or "",
+                            "source": b.source or "", "targeted": bool(b.agreement_types)}}
+    if not cands:
+        if b.agreement_types:  # only clauses written for this type are expected to be there
+            return {**head, "status": "missing", "contract_clause": None, "similarity": 0.0, "extra_wording": False,
+                    "fallback": None, "red_line": None, "found_inside": False}
+        return None
+    res = sorted((_judge(b, c) for c in cands), key=lambda r: (ORDER[r["status"]], -r["similarity"]))
+    # a red line anywhere wins; otherwise the clause that follows our wording most closely
+    pick = res[0] if res[0]["status"] == "red_line" else max(res, key=lambda r: (ORDER[r["status"]], r["similarity"]))
+    return {**head, **pick, "found_inside": inside}
+
+
 def check_version(db: Session, ag: Agreement, version: AgreementVersion) -> dict:
     base = {"agreement_id": str(ag.id), "version_id": str(version.id), "version_number": version.version_number,
             "agreement_type": ag.agreement_type, "items": [], "summary": {k: 0 for k in ORDER}}
@@ -342,22 +360,7 @@ def check_version(db: Session, ag: Agreement, version: AgreementVersion) -> dict
     bank = applicable_clauses(db, ag.agreement_type)
     if not bank:
         return {**base, "state": "no_bank_clauses"}
-    items = []
-    for b in bank:
-        cands, inside = _candidates(clauses, b.category)
-        head = {"bank_clause": {"id": str(b.id), "title": b.title, "category": b.category,
-                                "category_label": CATEGORY_LABELS.get(b.category, b.category), "preferred": b.clause_text,
-                                "fallbacks": b.fallbacks or [], "red_lines": b.red_lines or [], "guidance": b.guidance or "",
-                                "source": b.source or "", "targeted": bool(b.agreement_types)}}
-        if not cands:
-            if b.agreement_types:  # only clauses written for this type are expected to be there
-                items.append({**head, "status": "missing", "contract_clause": None, "similarity": 0.0, "extra_wording": False,
-                              "fallback": None, "red_line": None, "found_inside": False})
-            continue
-        res = sorted((_judge(b, c) for c in cands), key=lambda r: (ORDER[r["status"]], -r["similarity"]))
-        # a red line anywhere wins; otherwise the clause that follows our wording most closely
-        pick = res[0] if res[0]["status"] == "red_line" else max(res, key=lambda r: (ORDER[r["status"]], r["similarity"]))
-        items.append({**head, **pick, "found_inside": inside})
+    items = [i for i in (check_bank_clause(b, clauses) for b in bank) if i]
     items.sort(key=lambda i: (ORDER[i["status"]], i["bank_clause"]["category_label"]))
     summary = {k: sum(1 for i in items if i["status"] == k) for k in ORDER}
     approvers = sorted({i["fallback"]["approver"] for i in items if i["status"] == "fallback" and i["fallback"].get("approver")})

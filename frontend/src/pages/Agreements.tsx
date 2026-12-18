@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, Download, ExternalLink, LayoutGrid, MoreHorizontal, Rows3, Search, SlidersHorizontal, Trash2, Upload, UserPlus } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, DataTable, Dialog, EmptyState, ErrorState, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, PageHeader, Pagination, Select, type Column } from "@/components/ui";
-import { RiskBadge, StatusBadge } from "@/components/common/domain";
+import { RISK_HEX, RiskBadge, StatusBadge } from "@/components/common/domain";
 import { api } from "@/services/api";
 import { useAction, useBrands, useDebounce, useDepartments, useTaxonomy, useUsers } from "@/hooks";
 import { FilterChip } from "@/components/common/FilterChip";
@@ -51,7 +51,7 @@ export default function Agreements() {
         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">{a.is_demo && <Badge tone="amber">Demo</Badge>}{a.tags.filter((t) => t !== "created-in-lexora").slice(0, 2).map((t) => <span key={t}>#{t}</span>)}</div></div>) },
     { key: "agreement_code", header: "ID", sortable: true, cell: (a) => <span className="whitespace-nowrap rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[0.71875rem] text-slate-600">{a.agreement_code}</span> },
     { key: "agreement_type", header: "Type", sortable: true, cell: (a) => <div><p>{a.agreement_type}</p>{a.document_family && <p className="text-[0.6875rem] text-slate-400">{a.document_family}</p>}</div> },
-    { key: "brands", header: "Brand", cell: (a) => a.brands.length ? <div className="flex max-w-[180px] flex-wrap gap-1">{a.brands.slice(0, 3).map((b) => <Badge key={b} tone="blue">{b}</Badge>)}{a.brands.length > 3 && <span className="text-xs text-slate-400">+{a.brands.length - 3}</span>}</div> : <span className="text-slate-300">—</span> },
+    { key: "brands", header: "Brand", cell: (a) => a.brands.length ? <div className="flex max-w-[180px] flex-wrap gap-1">{a.brands.slice(0, 3).map((b) => <span key={b} className="rounded border border-[#C9D6E6] px-1.5 py-px text-[10px] font-semibold uppercase tracking-wider text-[#244A75]">{b}</span>)}{a.brands.length > 3 && <span className="text-xs text-slate-400">+{a.brands.length - 3}</span>}</div> : <span className="text-slate-300">—</span> },
     { key: "counterparty", header: "Counterparty", sortable: true, cell: (a) => a.counterparty || "—" },
     { key: "department", header: "Department", cell: (a) => a.department ?? "—" },
     { key: "version", header: "Version", cell: (a) => a.current_version ? `v${a.current_version}` : "—" },
@@ -104,7 +104,7 @@ export default function Agreements() {
             <FilterChip label="Status" value={p.status ?? ""} onChange={(v) => set("status", v)}
               options={[...STATUSES.map((s) => ({ value: s, label: titleCase(s.replace(/_/g, " ")) })), ...(p.status?.includes(",") ? [{ value: p.status, label: "Selected group" }] : [])]} />
             <FilterChip label="Risk" value={p.risk_level ?? ""} onChange={(v) => set("risk_level", v)}
-              options={[{ value: "High", label: "High", dot: "#ef4444" }, { value: "Medium", label: "Medium", dot: "#f59e0b" }, { value: "Low", label: "Low", dot: "#22c55e" }]} />
+              options={[{ value: "High", label: "High", dot: "#B4473C" }, { value: "Medium", label: "Medium", dot: "#C48B2E" }, { value: "Low", label: "Low", dot: "#3D8B66" }]} />
             <FilterChip label="Type" value={p.agreement_type ?? ""} onChange={(v) => set("agreement_type", v)}
               options={[...(tax?.families ?? []).flatMap((f) => f.types.map((t) => ({ value: t, label: t, group: f.name }))), { value: "Other", label: "Other", group: "Other" }]} />
             <FilterChip label="Family" value={p.document_family ?? ""} onChange={(v) => set("document_family", v)}
@@ -142,12 +142,20 @@ export default function Agreements() {
           <div className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {data?.items.length === 0 && <div className="col-span-full"><EmptyState title="No agreements match" /></div>}
             {data?.items.map((a) => (
-              <button key={a.id} onClick={() => nav(`/agreements/${a.id}`)} className="rounded-lg border bg-white p-4 text-left hover:border-primary/40">
-                <div className="mb-2 flex items-start justify-between gap-2"><p className="font-medium leading-snug">{a.title}</p><RiskBadge level={a.risk_level} score={a.risk_score} /></div>
-                <p className="text-xs text-slate-500">{a.agreement_code} · {a.agreement_type} · v{a.current_version}</p>
-                {a.brands.length > 0 && <div className="mt-1.5 flex flex-wrap gap-1">{a.brands.map((b) => <Badge key={b} tone="blue">{b}</Badge>)}</div>}
-                <p className="mt-1 text-xs text-slate-500">{a.counterparty}</p>
-                <div className="mt-3 flex items-center justify-between"><StatusBadge status={a.status} label={a.status_label} /><span className="text-xs text-slate-400">Expiry {fmtDate(a.expiry_date)}</span></div>
+              <button key={a.id} onClick={() => nav(`/agreements/${a.id}`)} title={a.title}
+                className="relative flex h-[9.5rem] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-4 pl-5 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:-translate-y-px hover:border-slate-300 hover:shadow-md">
+                <span aria-hidden className="absolute inset-y-0 left-0 w-[3px]" style={{ background: (a.risk_level && RISK_HEX[a.risk_level]) || "#CBD5E1" }} />
+                <div className="flex items-start justify-between gap-2">
+                  <p className="line-clamp-2 min-h-[2.75rem] min-w-0 font-medium leading-snug [overflow-wrap:anywhere]">{a.title}</p>
+                  <span className="shrink-0"><RiskBadge level={a.risk_level} score={a.risk_score} /></span>
+                </div>
+                <p className="mt-1 truncate text-xs text-slate-500">{a.agreement_code} · {a.agreement_type} · v{a.current_version}</p>
+                <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-slate-500">
+                  <span className="truncate">{a.counterparty || "—"}</span>
+                  {a.brands.slice(0, 2).map((b) => <span key={b} className="shrink-0 rounded border border-[#C9D6E6] px-1.5 py-px text-[10px] font-semibold uppercase tracking-wider text-[#244A75]">{b}</span>)}
+                  {a.brands.length > 2 && <span className="shrink-0 text-[10px] text-slate-400">+{a.brands.length - 2}</span>}
+                </p>
+                <div className="mt-auto flex items-center justify-between gap-2 pt-2"><span className="min-w-0 overflow-hidden [&>span]:max-w-full [&>span]:overflow-hidden [&>span]:text-ellipsis"><StatusBadge status={a.status} label={a.status_label} /></span><span className="shrink-0 text-xs text-slate-400">{a.expiry_date ? `Expires ${fmtDate(a.expiry_date)}` : "No expiry"}</span></div>
               </button>
             ))}
           </div>

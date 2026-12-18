@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { Eye, EyeOff, FileText, Maximize2, MessageSquarePlus, Minimize2, ZoomIn, ZoomOut } from "lucide-react";
-import { Badge, Button, Dialog, EmptyState, Skeleton, Textarea, Tooltip } from "@/components/ui";
+import { Badge, Button, Checkbox, Dialog, EmptyState, Skeleton, Textarea, Tooltip } from "@/components/ui";
 import { api, fetchBinary } from "@/services/api";
 import { useAction } from "@/hooks";
 import type { Block, DocContent } from "@/types";
@@ -76,8 +76,9 @@ export default function DocumentViewer({ versionId, focusIds, canComment, search
   const [pdfMode, setPdfMode] = useState<"render" | "text">("render");
   const [commentFor, setCommentFor] = useState<Block | null>(null);
   const [text, setText] = useState("");
-  const add = useAction((v: { text: string; paragraph_ids: string[]; referenced_text: string }) => api.post(`/documents/${versionId}/comments`, v),
-    { success: "Comment added", invalidate: [["comments"], ["content"], ["resolutions"]], onSuccess: () => { setCommentFor(null); setText(""); } });
+  const [objection, setObjection] = useState(false);
+  const add = useAction((v: { text: string; paragraph_ids: string[]; referenced_text: string; is_objection: boolean }) => api.post(`/documents/${versionId}/comments`, v),
+    { success: () => (objection ? "Objection raised. Legal has been told." : "Comment added"), invalidate: [["comments"], ["content"], ["resolutions"], ["objections"], ["agreement"], ["tracker-comments"]], onSuccess: () => { setCommentFor(null); setText(""); setObjection(false); } });
 
   const riskByPara = useMemo(() => {
     const m: Record<string, string> = {};
@@ -156,10 +157,12 @@ export default function DocumentViewer({ versionId, focusIds, canComment, search
       </div>
       <Dialog open={!!commentFor} onOpenChange={(o) => !o && setCommentFor(null)} title="Add review comment" description={data.paragraph_clause[commentFor?.id ?? ""] ? `Clause ${data.paragraph_clause[commentFor!.id]}` : undefined}
         footer={<><Button variant="secondary" onClick={() => setCommentFor(null)}>Cancel</Button><Button disabled={!text.trim()} loading={add.isPending}
-          onClick={() => commentFor && add.mutate({ text, paragraph_ids: [commentFor.id], referenced_text: commentFor.text.slice(0, 500) })}>Add comment</Button></>}>
+          onClick={() => commentFor && add.mutate({ text, paragraph_ids: [commentFor.id], referenced_text: commentFor.text.slice(0, 500), is_objection: objection })}>{objection ? "Raise objection" : "Add comment"}</Button></>}>
         <blockquote className="mb-3 border-l-2 border-slate-300 pl-3 text-sm text-slate-600">{commentFor?.text.slice(0, 300)}</blockquote>
         <Textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Describe the requested change, e.g. 'Change payment from 60 days to 30 days.'" autoFocus />
-        <p className="mt-2 text-xs text-slate-500">Requested changes are tracked by the comment resolution engine across future versions.</p>
+        <Checkbox className="mt-3" label="This is an objection" checked={objection} onChange={(e) => setObjection(e.target.checked)} />
+        {objection ? <p className="mt-1 text-xs text-slate-500">The contract cannot be approved until Legal accepts or overrules it.</p> :
+        <p className="mt-2 text-xs text-slate-500">Requested changes are tracked by the comment resolution engine across future versions.</p>}
       </Dialog>
     </div>
   );

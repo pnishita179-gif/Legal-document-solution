@@ -163,6 +163,27 @@ def test_reopened_and_conflicting_feedback(client):
     assert {"Unfavourable jurisdiction", "Automatic renewal"} <= {f["title"] for f in new}
 
 
+def test_open_points_per_clause(client):
+    aid = state["aid"]
+    # v2: its own tracked changes are pending; v1 had none in its file.
+    v2 = client.get(f"{API}/agreements/{aid}/open-points?version_id={state['v2']}", headers=auth(client, "reviewer")).json()
+    assert v2["previous_version"] == 1 and v2["totals"]["pending_changes"] > 0
+    assert sum(v2["totals"]["previous_changes"].values()) == 0
+    # v3: v2's 60 -> 30 days payment change was rejected, the liability wording was accepted.
+    op = client.get(f"{API}/agreements/{aid}/open-points", headers=auth(client, "reviewer")).json()
+    assert op["version"] == 3 and op["totals"]["pending_changes"] == 0
+    by_ref = {g["clause_ref"]: g for g in op["clauses"]}
+    pay = {c["text"].strip(): c["outcome"] for c in by_ref["5"]["previous_changes"]}
+    assert pay["thirty (30)"] == "rejected" and pay["sixty (60)"] == "rejected"
+    assert {c["outcome"] for c in by_ref["6"]["previous_changes"]} == {"accepted"}
+    # Open comments from every round are grouped under their clause.
+    assert any(c["text"] == "Change payment from 60 days to 30 days." and c["raised_in_version"] == 1 for c in by_ref["5"]["open_comments"])
+    # The request to add a termination clause was made on another clause and is now answered in clause 10.
+    assert any(m["from_clause"] != "10" for m in by_ref["10"]["moved_comments"])
+    # Access is enforced like the agreement itself.
+    assert client.get(f"{API}/agreements/{aid}/open-points", headers=auth(client, "other_dept")).status_code == 403
+
+
 def test_workflow_requires_human_approver_and_blocks_on_open_risks(client):
     aid = state["aid"]
     h = auth(client, "reviewer")
@@ -173,9 +194,11 @@ def test_workflow_requires_human_approver_and_blocks_on_open_risks(client):
     r = client.post(f"{API}/agreements/{aid}/transition", headers=h, json={"to_status": "awaiting_approval", "override_warnings": True})
     assert r.status_code == 200
     assert client.post(f"{API}/agreements/{aid}/transition", headers=h, json={"to_status": "approved"}).status_code == 403
-    r = client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "approver"), json={"to_status": "approved"})
+    # SOW: management monitors and does not approve; the Legal Head gives the final approval.
+    assert client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "approver"), json={"to_status": "approved"}).status_code == 403
+    r = client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "legal_admin"), json={"to_status": "approved"})
     assert r.status_code == 409 and "blocked" in r.json()["error"]["message"]
-    r = client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "approver"),
+    r = client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "legal_admin"),
                     json={"to_status": "changes_requested", "comment": "Resolve payment conflict and liability cap."})
     assert r.status_code == 200 and r.json()["agreement"]["status"] == "changes_requested"
     hist = client.get(f"{API}/agreements/{aid}/approvals", headers=h).json()

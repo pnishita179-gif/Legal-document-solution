@@ -1,7 +1,7 @@
 """Background work, run inside the API process. No Redis, Celery or separate worker container is needed.
 
 * Uploads and knowledge-base documents are processed on a background thread, so the request returns immediately.
-* A small scheduler thread sends contract reminders and escalates overdue reviews once an hour.
+* A small scheduler thread runs once an hour: contract and obligation reminders, overdue reviews, and renewals that are due.
 * If the server restarts mid-job, the job is marked failed on startup so the user can click Retry.
 
 Set RUN_JOBS_INLINE=true (used by the tests) to run jobs synchronously instead.
@@ -141,6 +141,23 @@ def escalate_overdue(today: date | None = None) -> int:
     return n
 
 
+def remind_obligations(today: date | None = None) -> int:
+    from app.services.obligations import remind
+    with SessionLocal() as db:
+        n = remind(db, today)
+        db.commit()
+    return n
+
+
+def start_due_renewals(today: date | None = None) -> int:
+    """SOW: when a renewal is due, the agreement re-enters the review cycle."""
+    from app.services.lifecycle import open_due_renewals
+    with SessionLocal() as db:
+        n = open_due_renewals(db, today)
+        db.commit()
+    return n
+
+
 class HourlyScheduler:
     """Runs reminders and escalations at startup and then every hour. Both are safe to repeat (deduplicated)."""
 
@@ -151,7 +168,7 @@ class HourlyScheduler:
 
     def _loop(self):
         while not self._stop.is_set():
-            for task in (send_due_reminders, escalate_overdue):
+            for task in (send_due_reminders, escalate_overdue, remind_obligations, start_due_renewals):
                 try:
                     task()
                 except Exception:  # noqa: BLE001

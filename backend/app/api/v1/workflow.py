@@ -7,12 +7,13 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.errors import BadRequest, Forbidden, NotFound
-from app.models import Agreement, ReviewAssignment, User, Workflow, WorkflowStep
-from app.schemas.requests import AssignIn, AssignmentUpdate, TransitionIn, WorkflowIn
+from app.models import Agreement, ApprovalTask, ReviewAssignment, User, Workflow, WorkflowStep
+from app.schemas.requests import AssignIn, AssignmentUpdate, SignOffIn, TransitionIn, WorkflowIn
 from app.schemas.serializers import agreement_out, iso, user_out
 from app.security.auth import agreement_access_filter, get_agreement_for, get_current_user, require
 from app.services.common import audit, notify
-from app.workflows.engine import LABELS, STATUSES, TRANSITIONS, approval_blockers, assign_reviewer, transition
+from app.workflows.engine import (LABELS, STATUSES, TRANSITIONS, approval_blockers, assign_reviewer, can_sign, chain_for,
+                                  open_approval_chain, sign_off, task_out, transition)
 
 router = APIRouter(tags=["workflow"])
 
@@ -67,13 +68,54 @@ def do_transition(agreement_id: uuid.UUID, body: TransitionIn, db: Session = Dep
     return {"agreement": agreement_out(ag), "record": {"id": str(rec.id), "from": rec.from_status, "to": rec.to_status, "warnings": rec.warnings}}
 
 
+def chain_view(db: Session, ag: Agreement, user: User) -> dict:
+    if ag.status == "awaiting_approval" and not chain_for(db, ag):  # reached approval before the chain existed
+        open_approval_chain(db, ag, notify_people=False)
+        db.commit()
+    tasks = chain_for(db, ag)
+    is_legal_head = bool({"Legal Admin", "Super Admin"} & set(user.role_names))
+    open_round = ag.status == "awaiting_approval"
+    return {"tasks": [task_out(t) | {"can_sign": open_round and can_sign(user, t, ag),
+                                     "can_skip": open_round and is_legal_head and not t.is_final and t.status == "pending"}
+                      for t in tasks],
+            "waiting_for": [t.step_name for t in tasks if not t.is_final and t.status == "pending"],
+            "ready_for_final": open_round and bool(tasks) and all(t.status != "pending" for t in tasks if not t.is_final),
+            "can_give_final": "approvals.decide" in user.permission_codes}
+
+
 @router.get("/approvals/pending")
 def pending_approvals(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Agreements awaiting approval. Approvers and monitors (Legal Head, management) see all they can access;
+    Finance and business owners see the ones waiting for their sign-off."""
     stmt = select(Agreement).where(Agreement.status == "awaiting_approval", Agreement.is_archived.is_(False))
     acc = agreement_access_filter(user)
     if acc is not None:
         stmt = stmt.where(acc)
-    return [agreement_out(a, {"blockers": approval_blockers(db, a)}) for a in db.scalars(stmt).unique().all()]
+    out = []
+    sees_all = bool({"approvals.decide", "agreements.read_all"} & user.permission_codes)
+    for a in db.scalars(stmt).unique().all():
+        chain = chain_view(db, a, user)
+        mine = any(t["can_sign"] for t in chain["tasks"])
+        if sees_all or mine:
+            out.append(agreement_out(a, {"blockers": approval_blockers(db, a), "approval_chain": chain, "my_signoff": mine}))
+    return sorted(out, key=lambda x: (not x["my_signoff"], not x["approval_chain"]["ready_for_final"]))
+
+
+@router.get("/agreements/{agreement_id}/approval-chain")
+def approval_chain(agreement_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return chain_view(db, get_agreement_for(db, user, agreement_id), user)
+
+
+@router.post("/agreements/{agreement_id}/approval-tasks/{task_id}")
+def decide_signoff(agreement_id: uuid.UUID, task_id: uuid.UUID, body: SignOffIn, db: Session = Depends(get_db),
+                   user: User = Depends(get_current_user)):
+    ag = get_agreement_for(db, user, agreement_id)
+    t = db.get(ApprovalTask, task_id)
+    if not t or t.agreement_id != ag.id:
+        raise NotFound("Sign-off")
+    sign_off(db, ag, t, user, body.decision, body.comment)
+    db.commit()
+    return {"agreement": agreement_out(ag), "chain": chain_view(db, ag, user)}
 
 
 @router.get("/review-assignments")
@@ -127,7 +169,8 @@ def update_assignment(assignment_id: uuid.UUID, body: AssignmentUpdate, db: Sess
         a.status = body.status
         if body.status == "completed":
             a.completed_at = datetime.now(timezone.utc)
-        if body.status == "in_progress" and ag.status in ("assigned_for_legal_review", "ai_review_completed"):
+        if body.status == "in_progress" and ag.status in ("assigned_for_legal_review", "ai_review_completed") and \
+                "workflow.transition" in user.permission_codes:  # only Legal moves the agreement itself
             from app.workflows.engine import record
             frm = ag.status
             ag.status = "under_review"

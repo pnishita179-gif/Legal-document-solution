@@ -16,6 +16,7 @@ from app.security.auth import get_agreement_for, get_current_user, require
 from app.services.common import audit, notify
 from app.services.comparisons import get_or_create_comparison
 from app.services.reports import render_pdf, render_xlsx
+from app.services.open_points import build_open_points
 from app.services.resolutions import override, run_resolution
 
 router = APIRouter(tags=["review"])
@@ -98,6 +99,18 @@ def resolutions(agreement_id: uuid.UUID, version_id: uuid.UUID | None = None, st
             "conflicts": [conflict_out(c) for c in conflicts],
             "notes": ["Word resolved status, AI-proposed status and human-verified status are tracked separately.",
                       "A comment is never marked Addressed merely because its clause changed or its Word comment was removed."]}
+
+
+@router.get("/agreements/{agreement_id}/open-points")
+def open_points(agreement_id: uuid.UUID, version_id: uuid.UUID | None = None, db: Session = Depends(get_db),
+                user: User = Depends(get_current_user)):
+    """Every open point for one version, grouped by clause: open comments, pending tracked changes, and whether the
+    previous version's tracked changes were accepted or rejected."""
+    ag = get_agreement_for(db, user, agreement_id)
+    v = db.get(AgreementVersion, version_id or ag.current_version_id)
+    if v is None or v.agreement_id != ag.id:
+        raise NotFound("Document version")
+    return build_open_points(db, ag, v)
 
 
 def conflict_out(c: FeedbackConflict) -> dict:

@@ -30,16 +30,16 @@ export default function RiskManagement() {
       <PageHeader title="Risks" description="Problems found in the latest version of each contract, such as unlimited liability or long payment terms. Review each one: accept it, change it, escalate it, or dismiss it with a reason."
         actions={can("risk_rules.manage") && <Button variant="secondary" onClick={() => nav("/settings/risk-rules")}>Edit risk rules</Button>} />
       <div className="mb-4 grid gap-3 sm:grid-cols-3">
-        <KpiCard label="High" value={d?.summary.High ?? "—"} icon={<ShieldAlert />} tone="bg-red-50 text-risk-high" accent="from-red-500 to-rose-400" onClick={() => setF({ ...f, severity: "High" })} />
-        <KpiCard label="Medium" value={d?.summary.Medium ?? "—"} icon={<ShieldAlert />} tone="bg-amber-50 text-risk-medium" accent="from-amber-500 to-orange-400" onClick={() => setF({ ...f, severity: "Medium" })} />
-        <KpiCard label="Low" value={d?.summary.Low ?? "—"} icon={<ShieldAlert />} tone="bg-green-50 text-risk-low" accent="from-emerald-500 to-teal-400" onClick={() => setF({ ...f, severity: "Low" })} />
+        <KpiCard label="High" value={d?.summary.High ?? "—"} icon={<ShieldAlert />} tone="bg-[#FBEFED] text-risk-high" accent="bg-risk-high" onClick={() => setF({ ...f, severity: "High" })} />
+        <KpiCard label="Medium" value={d?.summary.Medium ?? "—"} icon={<ShieldAlert />} tone="bg-[#FBF4E6] text-risk-medium" accent="bg-risk-medium" onClick={() => setF({ ...f, severity: "Medium" })} />
+        <KpiCard label="Low" value={d?.summary.Low ?? "—"} icon={<ShieldAlert />} tone="bg-[#EBF5EF] text-risk-low" accent="bg-risk-low" onClick={() => setF({ ...f, severity: "Low" })} />
       </div>
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-3 lg:col-span-2">
           <Card className="p-3"><div className="flex flex-wrap items-center gap-2">
             <SearchBox className="flex-1 sm:max-w-xs" placeholder="Search risks or agreements" value={f.q} onChange={(v) => upd("q", v)} />
             <FilterChip label="Severity" value={f.severity} onChange={(v) => upd("severity", v)}
-              options={[{ value: "High", label: "High", dot: "#ef4444" }, { value: "Medium", label: "Medium", dot: "#f59e0b" }, { value: "Low", label: "Low", dot: "#22c55e" }]} />
+              options={[{ value: "High", label: "High", dot: "#B4473C" }, { value: "Medium", label: "Medium", dot: "#C48B2E" }, { value: "Low", label: "Low", dot: "#3D8B66" }]} />
             <FilterChip label="Review status" value={f.status} clearTo={NOT_DISMISSED} onChange={(v) => upd("status", v)}
               options={[{ value: "open", label: "Open (unreviewed)" }, { value: "escalated", label: "Escalated" }, { value: "dismissed", label: "Dismissed" }, { value: "", label: "All, including dismissed" }]} />
             <FilterChip label="Category" value={f.category} onChange={(v) => upd("category", v)}
@@ -55,7 +55,7 @@ export default function RiskManagement() {
         <Card><CardHeader title="Findings by category" /><CardBody className="h-80">
           {d && <ResponsiveContainer><BarChart data={Object.entries(d.by_category).map(([k, v]) => ({ k: catLabel(k), v }))} layout="vertical" margin={{ left: 40 }}>
             <CartesianGrid horizontal={false} stroke="#F1F5F9" /><XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} /><YAxis type="category" dataKey="k" tick={{ fontSize: 11 }} width={110} />
-            <Tooltip /><Bar dataKey="v" name="Findings" fill="#2563EB" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer>}
+            <Tooltip /><Bar dataKey="v" name="Findings" fill="#14548F" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer>}
         </CardBody></Card>
       </div>
     </div>

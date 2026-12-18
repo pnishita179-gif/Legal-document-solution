@@ -94,4 +94,12 @@ def test_supply_agreement_v3_clears_approval(client):
     assert client.post(f"{API}/comment-resolutions/{blockers[0]['id']}/override", headers=auth(client, "reviewer"),
                        json={"status": "Addressed", "reason": "Clause 5.1 names the quality team and a 5-day window."}).status_code == 200
     assert client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "reviewer"), json={"to_status": "awaiting_approval"}).status_code == 200
-    assert client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "approver"), json={"to_status": "approved"}).status_code == 200
+    # Approval chain: Finance signs off (there is no business owner in Procurement, so that sign-off is skipped), then the Legal Head approves.
+    chain = client.get(f"{API}/agreements/{aid}/approval-chain", headers=auth(client, "finance")).json()
+    by_step = {t["step_name"]: t for t in chain["tasks"]}
+    assert by_step["Business owner sign-off"]["status"] == "skipped" and by_step["Finance sign-off"]["can_sign"]
+    r = client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "legal_admin"), json={"to_status": "approved"})
+    assert r.status_code == 409 and "Finance sign-off" in r.json()["error"]["message"]
+    assert client.post(f"{API}/agreements/{aid}/approval-tasks/{by_step['Finance sign-off']['id']}", headers=auth(client, "finance"),
+                       json={"decision": "approve"}).status_code == 200
+    assert client.post(f"{API}/agreements/{aid}/transition", headers=auth(client, "legal_admin"), json={"to_status": "approved"}).status_code == 200

@@ -12,13 +12,15 @@ from app.core.database import get_db
 from app.core.errors import BadRequest, Forbidden, NotFound
 from app.models import (AISummary, Agreement, AgreementVersion, ApprovalRecord, AuditLog, ChecklistItem, ChecklistResult,
                         CommentReply, CommentResolution, CommentThread, DocumentClause, DocumentProcessingJob, DocumentSection,
-                        ExtractedMetadata, ReviewAssignment, RiskFinding, TemplateDeviation, TrackedChange, User, WordComment)
+                        ContractRequest, ExtractedMetadata, Objection, Obligation, ReviewAssignment, RiskFinding, TemplateDeviation,
+                        TrackedChange, User, WordComment)
 from app.schemas.requests import (AgreementUpdate, BulkIn, CommentIn, ManualRiskIn, MetadataVerifyIn, ReplyIn, RiskActionIn,
                                   SummaryRegenerateIn)
 from app.schemas.serializers import agreement_out, comment_out, iso, job_out, page, risk_out, user_out, version_out
 from app.security.auth import agreement_access_filter, get_agreement_for, get_current_user, require
-from app.services import review_engines as engines
+from app.services import lifecycle, review_engines as engines
 from app.services.common import audit, notify
+from app.services.obligations import can_manage
 from app.services.processing import create_upload, schedule_reminders
 from app.services.storage import get_storage
 from app.services.taxonomy import family_of
@@ -96,15 +98,25 @@ def get_agreement(agreement_id: uuid.UUID, db: Session = Depends(get_db), user: 
                                                                     CommentResolution.ai_status != "Addressed",
                                                                     or_(CommentResolution.human_status.is_(None),
                                                                         CommentResolution.human_status != "Addressed"))) if cv else 0,
+        "open_objections": db.scalar(select(func.count()).where(Objection.agreement_id == ag.id, Objection.status == "open")),
+        "open_obligations": db.scalar(select(func.count()).where(Obligation.agreement_id == ag.id, Obligation.status.in_(["open", "suggested"]))),
     }
+    cycles = lifecycle.cycles_of(db, ag)
+    current = next((c for c in cycles if c.status == "open"), None)
     job = db.scalar(select(DocumentProcessingJob).where(DocumentProcessingJob.version_id == cv)
                     .order_by(DocumentProcessingJob.created_at.desc()).limit(1)) if cv else None
     assignments = db.scalars(select(ReviewAssignment).where(ReviewAssignment.agreement_id == ag.id)
                              .order_by(ReviewAssignment.created_at.desc())).all()
     perms = user.permission_codes
+    req = db.scalar(select(ContractRequest).where(ContractRequest.agreement_id == ag.id).limit(1))
     return agreement_out(ag, {
         "versions": [version_out(v) for v in versions], "counts": counts, "latest_job": job_out(job) if job else None,
+        "request": {"id": str(req.id), "request_code": req.request_code, "purpose": req.purpose, "contract_value": req.contract_value,
+                    "currency": req.currency, "jurisdiction": req.jurisdiction, "required_by": iso(req.required_by),
+                    "requester": req.requester.full_name if req.requester else None} if req else None,
         "blockers": approval_blockers(db, ag),
+        "cycle": lifecycle.cycle_out(current, {v.id: v.version_number for v in versions}),
+        "renewal": lifecycle.renewal_view(db, ag, cycles) if ag.status == "approved" or current else None,
         "assignments": [{"id": str(a.id), "reviewer": user_out(a.reviewer), "role": a.role, "status": a.status,
                          "due_date": iso(a.due_date), "escalated": a.escalated, "notes": a.notes, "created_at": iso(a.created_at)}
                         for a in assignments],
@@ -112,7 +124,8 @@ def get_agreement(agreement_id: uuid.UUID, db: Session = Depends(get_db), user: 
                          "delete": "agreements.delete" in perms, "verify": "reviews.verify" in perms,
                          "override": "resolutions.override" in perms, "assign": "workflow.assign" in perms,
                          "transition": "workflow.transition" in perms, "decide": "approvals.decide" in perms,
-                         "comment": "reviews.comment" in perms, "upload": "agreements.create" in perms, "reanalyze": "ai.run" in perms},
+                         "comment": "reviews.comment" in perms, "upload": "agreements.create" in perms, "reanalyze": "ai.run" in perms,
+                         "obligations": can_manage(user, ag)},
     })
 
 
@@ -254,12 +267,15 @@ async def upload(request: Request, files: list[UploadFile] = File(...), title: s
                  review_deadline: str = Form(""), description: str = Form(""), tags: str = Form(""),
                  agreement_id: str = Form(""), change_note: str = Form(""), brands: str = Form(""), molecule: str = Form(""),
                  therapy_area: str = Form(""), plant: str = Form(""), counterparty_role: str = Form(""),
-                 is_signed_copy: bool = Form(False),
+                 is_signed_copy: bool = Form(False), request_id: str = Form(""),
                  db: Session = Depends(get_db), user: User = Depends(require("agreements.create"))):
     if not files:
         raise BadRequest("Select at least one file")
-    if agreement_id and len(files) > 1:
-        raise BadRequest("Upload one file per revised version")
+    if (agreement_id or request_id) and len(files) > 1:
+        raise BadRequest("Upload one file per revised version or contract request")
+    if request_id and not agreement_id:
+        from app.api.v1.requests import linkable_request
+        linkable_request(db, user, request_id)
     existing = get_agreement_for(db, user, uuid.UUID(agreement_id)) if agreement_id else None
     reviewer = None
     if assigned_reviewer_id:
@@ -280,6 +296,9 @@ async def upload(request: Request, files: list[UploadFile] = File(...), title: s
         ag, v, job = create_upload(db, user, data=data, filename=f.filename or "document", meta=meta, agreement=existing)
         if reviewer and not existing:
             assign_reviewer(db, ag, user, reviewer, "Legal Reviewer", deadline)
+        if request_id and not existing:
+            from app.api.v1.requests import link_upload
+            link_upload(db, user, request_id, ag)
         db.commit()
         enqueue_job(db, job)
         results.append({"agreement": agreement_out(ag), "version": version_out(v), "job": job_out(job)})
@@ -546,10 +565,16 @@ def comments(version_id: uuid.UUID, reviewer: str = "", q: str = "", word_status
     if word_status:
         roots = [c for c in roots if {True: "resolved", False: "open", None: "unknown"}[c.word_done] == word_status]
     threads = {t.root_comment_id: t for t in db.scalars(select(CommentThread).where(CommentThread.root_comment_id.in_([c.id for c in roots]))).all()} if roots else {}
+    tracked = {o.comment_id: o for o in db.scalars(select(Objection).where(Objection.agreement_id == ag.id,
+                                                                           Objection.comment_id.is_not(None))).unique().all()}
+    can_object, legal = "reviews.comment" in user.permission_codes, "reviews.verify" in user.permission_codes
     out = []
     for c in roots:
         t = threads.get(c.id)
         item = comment_out(c, vn.get(c.version_id))
+        o = tracked.get(c.id) or tracked.get(c.carried_from_id)
+        item["objection"] = {"id": str(o.id), "status": o.status} if o else None
+        item["can_mark_objection"] = o is None and can_object and (legal or c.author_user_id == user.id)
         item["replies"] = [comment_out(r, vn.get(r.version_id)) for r in c.replies]
         item["app_replies"] = [{"id": str(r.id), "author": r.author_name, "text": r.text, "created_at": iso(r.created_at)}
                                for r in (t.replies if t else []) if r.source == "app"]
@@ -562,6 +587,8 @@ def comments(version_id: uuid.UUID, reviewer: str = "", q: str = "", word_status
 @router.post("/documents/{version_id}/comments", status_code=201)
 def add_comment(version_id: uuid.UUID, body: CommentIn, db: Session = Depends(get_db), user: User = Depends(require("reviews.comment"))):
     v, ag = version_for(db, user, version_id)
+    if body.is_objection and v.id != ag.current_version_id:
+        raise BadRequest("Raise objections on the current version")
     clause = None
     if body.paragraph_ids:
         clause = next((c for c in db.scalars(select(DocumentClause).where(DocumentClause.version_id == v.id)).all()
@@ -578,13 +605,18 @@ def add_comment(version_id: uuid.UUID, body: CommentIn, db: Session = Depends(ge
     db.add(c)
     db.flush()
     db.add(CommentThread(agreement_id=ag.id, version_id=v.id, root_comment_id=c.id))
-    for uid in {ag.owner_id, ag.assigned_reviewer_id} - {None, user.id}:
+    objection = None
+    if body.is_objection:
+        from app.services.objections import raise_objection
+        objection = raise_objection(db, ag, user, body.text, comment=c)
+    told = {objection.owner_id} if objection else set()  # already told about the objection
+    for uid in {ag.owner_id, ag.assigned_reviewer_id} - {None, user.id} - told:
         notify(db, uid, "new_comment", f"New comment on {ag.title}", f"{user.full_name}: {body.text[:120]}", f"/agreements/{ag.id}?tab=comments")
     audit(db, user, "comment.created", "word_comment", c.id, {"version": v.version_number})
     from app.services.resolutions import run_resolution
     run_resolution(db, ag)
     db.commit()
-    return comment_out(c, v.version_number)
+    return comment_out(c, v.version_number) | {"objection": {"id": str(objection.id), "status": objection.status} if objection else None}
 
 
 @router.post("/comments/{comment_id}/replies", status_code=201)

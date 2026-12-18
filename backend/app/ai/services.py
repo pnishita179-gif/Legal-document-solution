@@ -38,6 +38,10 @@ class MetaOut(BaseModel):
 class SummaryOut(BaseModel):
     purpose: str | None = None
     parties: list[str] = []
+    term: str | None = None
+    contract_value: str | None = None
+    governing_law: str | None = None
+    key_deliverables: list[str] = []
     key_commercial_terms: list[str] = []
     financial_commitments: list[str] = []
     important_dates: list[str] = []
@@ -61,6 +65,20 @@ class AIRisk(BaseModel):
 
 class AIRisksOut(BaseModel):
     risks: list[AIRisk] = []
+
+
+class AIObligation(BaseModel):
+    title: str
+    kind: str = "obligation"
+    party: str = "counterparty"
+    clause_ref: str | None = None
+    source_text: str = ""
+    due_date: str | None = None
+    recurrence: str | None = "none"
+
+
+class ObligationsOut(BaseModel):
+    obligations: list[AIObligation] = []
 
 
 class ImpactOut(BaseModel):
@@ -280,9 +298,26 @@ def summarize(db: Session, *, clauses, full_text, metadata: list[dict], risks: l
         if sc:
             for s in _sentences(sc["text"])[:4]:
                 (resp["company"] if re.search(r"\bcompany\b", s, re.I) and not re.search(r"\b(vendor|supplier|service provider)\b", s, re.I) else resp["counterparty"]).append(s)
+        deliverables = []
+        for c in clauses:
+            if c["category"] in ("scope", "delivery", "quality_gmp"):
+                deliverables += [s for s in _sentences(c["text"]) if re.search(r"\b(shall|will|must)\b", s, re.I)][:3]
+        money = []
+        for c in clauses:
+            if c["category"] == "payment":
+                money += [m for m in extract_signals(c["text"])["money"] if m not in money]
+        eff, exp = val("effective_date"), val("expiry_date")
+        term = (f"{eff or 'start date not stated'} to {exp or 'end date not stated'}" if eff or exp else None)
+        renew = md.get("renewal_conditions", {}).get("normalized_value")
+        if term and isinstance(renew, dict) and renew.get("type"):
+            term += " · renews automatically" if renew["type"] == "automatic" else " · renewal by agreement"
         return SummaryOut(
             purpose=val("purpose") or (f"{val('agreement_type') or 'Agreement'} — purpose not explicitly stated in the document."),
             parties=(val("parties") or "Not found").split("; "),
+            term=term or "Not stated in the document",
+            contract_value=", ".join(money[:4]) if money else "No amount stated in the document",
+            governing_law=val("jurisdiction") or "Not stated in the document",
+            key_deliverables=deliverables[: (3 if length == "concise" else 8)],
             key_commercial_terms=terms or ["No commercial terms identified"],
             financial_commitments=[val("financial_obligations")] if val("financial_obligations") else [],
             important_dates=dates or ["No dates identified"],
@@ -310,6 +345,70 @@ def ai_risks(db: Session, *, clauses, full_text, rule_titles: list[str], categor
     # Only keep AI risks whose quoted source text exists in the document.
     res.data.risks = [r for r in res.data.risks if grounded(r.source_text, full_text)]
     return res
+
+
+# ------------------------------------------------------------------ obligations after signing
+_DUTY = re.compile(r"\b(?:shall|must|will|agrees? to|undertakes? to)\s+(?:also\s+|promptly\s+|at all times\s+)?"
+                   r"((?:deliver|supply|submit|provide|furnish|pay|invoice|maintain|notify|inform|report|conduct|perform|obtain|renew|keep|retain|"
+                   r"review|return|share|send|issue|carry out|make)\b.*)", re.I | re.S)
+_REPEATS = [("half_yearly", r"half[- ]yearly|semi-?annual|every six months"), ("quarterly", r"quarter"), ("monthly", r"monthly|every month|each month|per month"),
+            ("yearly", r"annual|yearly|every year|each year|per year|once a year")]
+_OUR_SIDE = re.compile(r"\b(company|corona|buyer|purchaser|client|customer|each party|either party|both parties|the parties)\b", re.I)  # a shared duty is ours too
+_NO_DUTIES = {"preamble", "definitions", "governing_law", "dispute_resolution", "liability", "indemnification", "force_majeure"}
+
+
+def _stated_date(source: str, value: str | None = None) -> str | None:
+    """A calendar date written in the sentence. A date the model gives is kept only if the sentence really states it."""
+    found = [d.isoformat() for d in (_parse_date(m.group(0)) for m in DATE_RE.finditer(source)) if d]
+    if value:
+        return value if value in found else None
+    return found[0] if found else None
+
+
+def deterministic_obligations(clauses: list[dict], limit: int = 15) -> list[AIObligation]:
+    out = []
+    for c in clauses:
+        if c["category"] in _NO_DUTIES:
+            continue
+        for s in _sentences(c["text"]):
+            m = _DUTY.search(s)
+            if not m or len(s) < 30:
+                continue
+            action = re.sub(r"\s+", " ", m.group(1)).strip(" .;")
+            verb = action.split()[0].lower()
+            kind = ("payment" if verb in ("pay", "invoice") else "notice" if verb in ("notify", "inform") else
+                    "report" if re.search(r"\breports?\b|\bstatements?\b(?! of work)|\bcertificates?\b", action, re.I) else
+                    "deliverable" if verb in ("deliver", "supply", "provide", "furnish", "submit", "send", "issue") else "obligation")
+            title = action[0].upper() + action[1:]
+            out.append(AIObligation(title=title if len(title) <= 120 else title[:117].rsplit(" ", 1)[0] + "…", kind=kind,
+                                    party="us" if _OUR_SIDE.search(s[:m.start()]) else "counterparty", clause_ref=c["clause_ref"], source_text=s,
+                                    due_date=_stated_date(s), recurrence=next((k for k, rx in _REPEATS if re.search(rx, s, re.I)), "none")))
+    return out[:limit]
+
+
+def find_obligations(db: Session, *, clauses: list[dict], full_text: str, company: str, version_id=None) -> list[dict]:
+    """Suggested obligations, each quoting a sentence that exists in the contract."""
+    res = run_structured(db, service="obligation_extraction", template="obligations", variables={"company": company, "document": doc_with_refs(clauses)},
+                         schema=ObligationsOut, demo=lambda: ObligationsOut(obligations=deterministic_obligations(clauses)),
+                         version_id=version_id, max_tokens=3000)
+    items = res.data.obligations
+    if res.mode == "watsonx":
+        items = [o for o in items if grounded(o.source_text, full_text)] or deterministic_obligations(clauses)
+
+    def squash(s: str) -> str:
+        return re.sub(r"\s+", " ", s).strip().lower()
+
+    refs = {c["clause_ref"] for c in clauses}
+    out = []
+    for o in items[:20]:
+        ref = o.clause_ref if o.clause_ref in refs else next((c["clause_ref"] for c in clauses if squash(o.source_text) in squash(c["text"])), None)
+        due = _stated_date(o.source_text, o.due_date) if o.due_date else None
+        out.append({"title": (o.title.strip() or o.source_text)[:255], "source_text": o.source_text.strip(), "clause_ref": ref,
+                    "kind": o.kind if o.kind in ("deliverable", "payment", "report", "notice", "obligation") else "obligation",
+                    "party": o.party if o.party in ("us", "counterparty") else "counterparty",
+                    "recurrence": o.recurrence if o.recurrence in ("monthly", "quarterly", "half_yearly", "yearly") else "none",
+                    "due_date": date.fromisoformat(due) if due else None})
+    return out
 
 
 # ------------------------------------------------------------------ change impact

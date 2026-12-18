@@ -13,14 +13,14 @@ from app.models import (Agreement, AgreementTemplate, Brand, ChecklistItem, Clau
                         ReviewAssignment, ReviewChecklist, RiskFinding, RiskRule, Role, TemplateVersion, User, UserRole, Workflow,
                         WorkflowStep)
 from app.security.auth import hash_password
-from app.security.permissions import PERMISSIONS, ROLE_DESCRIPTIONS, ROLE_PERMISSIONS
+from app.security.permissions import LEGAL_ONLY, OTHER_REVIEWERS, PERMISSIONS, ROLE_DESCRIPTIONS, ROLE_PERMISSIONS
 from app.utils import sample_docs
 
 log = logging.getLogger(__name__)
 DEMO_PASSWORD = "Lexora@Demo2026"
 
 DEPARTMENTS = [("Legal", "LEG"), ("Finance", "FIN"), ("Procurement", "PRO"), ("Supply Chain", "SCM"), ("Management", "MGT"),
-               ("Information Technology", "IT"), ("Research & Development", "RND")]
+               ("Information Technology", "IT"), ("Research & Development", "RND"), ("Compliance", "CMP")]
 USERS = [
     ("admin@lexora.demo", "Neha Kapoor", "Super Admin", "Information Technology", "System Administrator"),
     ("legal.admin@lexora.demo", "Kavita Rao", "Legal Admin", "Legal", "Head of Legal Operations"),
@@ -210,6 +210,36 @@ def _get_or_create(db, model, defaults=None, **kw):
     return obj, True
 
 
+DEFAULT_WORKFLOW_DESCRIPTION = ("Legal review with parallel finance and procurement review; Finance and the business owner sign off, "
+                                "then the Legal Head gives the final approval")
+DEFAULT_WORKFLOW_RULES = {"block_on_open_high_risks": True, "block_on_unresolved_mandatory_comments": True}
+
+
+def _default_workflow_steps() -> list[WorkflowStep]:
+    return [WorkflowStep(order_index=1, name="Legal review", step_type="review", role_required="Legal Reviewer", sla_days=5),
+            WorkflowStep(order_index=2, name="Finance review", step_type="review", role_required="Finance Reviewer", parallel_group=1, sla_days=3),
+            WorkflowStep(order_index=2, name="Procurement review", step_type="review", role_required="Procurement Reviewer", parallel_group=1, sla_days=3),
+            WorkflowStep(order_index=3, name="Finance sign-off", step_type="approval", role_required="Finance Reviewer", parallel_group=2, sla_days=2),
+            WorkflowStep(order_index=3, name="Business owner sign-off", step_type="approval", role_required="Department User", parallel_group=2, sla_days=2),
+            WorkflowStep(order_index=4, name="Legal Head final approval", step_type="approval", role_required="Legal Admin", sla_days=2)]
+
+
+def _upgrade_default_workflow(db: Session) -> None:
+    """Replace the old "management approval" step with the SOW's chain (once; later admin edits are kept)."""
+    for w in db.scalars(select(Workflow)).all():
+        if "require_management_approval_above_score" in (w.rules or {}):
+            w.rules = {k: v for k, v in w.rules.items() if k != "require_management_approval_above_score"}
+        if w.is_default and any(st.step_type == "approval" and st.role_required == "Management Approver" for st in w.steps):
+            w.steps = _default_workflow_steps()
+            w.description = DEFAULT_WORKFLOW_DESCRIPTION
+
+
+def _remove_legal_only_permissions(db: Session) -> None:
+    """SOW: only the Legal team moves the review stage and decides on AI findings. Bring older databases in line."""
+    for role in db.scalars(select(Role).where(Role.name.in_(OTHER_REVIEWERS))).all():
+        role.permissions = [p for p in role.permissions if p.code not in LEGAL_ONLY]
+
+
 def seed_config(db: Session) -> None:
     perms = {}
     for code, desc in PERMISSIONS.items():
@@ -218,6 +248,7 @@ def seed_config(db: Session) -> None:
         role, created = _get_or_create(db, Role, {"description": ROLE_DESCRIPTIONS[name]}, name=name)
         if created or name == "Super Admin":
             role.permissions = [perms[c] for c in sorted(codes)]
+        role.description = ROLE_DESCRIPTIONS[name]
     depts = {}
     for name, code in DEPARTMENTS:
         depts[name], _ = _get_or_create(db, Department, name=name, code=code)
@@ -237,13 +268,15 @@ def seed_config(db: Session) -> None:
     from app.services.clause_bank import seed_starter_clauses
     seed_starter_clauses(db)  # pharma starter clauses for the clause bank, added once
     if not db.scalar(select(Workflow).where(Workflow.is_default.is_(True))):
-        db.add(Workflow(name="Standard legal review", is_default=True, description="Legal review, parallel finance and procurement review, management approval",
-                        rules={"block_on_open_high_risks": True, "block_on_unresolved_mandatory_comments": True,
-                               "require_management_approval_above_score": 60},
-                        steps=[WorkflowStep(order_index=1, name="Legal review", step_type="review", role_required="Legal Reviewer", sla_days=5),
-                               WorkflowStep(order_index=2, name="Finance review", step_type="review", role_required="Finance Reviewer", parallel_group=1, sla_days=3),
-                               WorkflowStep(order_index=2, name="Procurement review", step_type="review", role_required="Procurement Reviewer", parallel_group=1, sla_days=3),
-                               WorkflowStep(order_index=3, name="Management approval", step_type="approval", role_required="Management Approver", sla_days=2)]))
+        db.add(Workflow(name="Standard legal review", is_default=True, description=DEFAULT_WORKFLOW_DESCRIPTION,
+                        rules=dict(DEFAULT_WORKFLOW_RULES), steps=_default_workflow_steps()))
+    else:
+        _upgrade_default_workflow(db)
+    # SOW: management monitors; it no longer approves. Bring older databases in line.
+    mgmt = db.scalar(select(Role).where(Role.name == "Management Approver"))
+    if mgmt:
+        mgmt.permissions = [perms[c] for c in sorted(ROLE_PERMISSIONS["Management Approver"])]
+    _remove_legal_only_permissions(db)
     db.commit()
 
 
@@ -336,14 +369,14 @@ def seed_demo(db: Session) -> None:
                  {"title": "Mutual Non-Disclosure Agreement — BioSynth", "agreement_type": "NDA", "counterparty": "BioSynth Research Labs Pvt. Ltd.",
                   "department_id": depts["Research & Development"].id, "description": "DEMO — text PDF extraction", "tags": ["demo", "pdf"]})
     assign_reviewer(db, nda, kavita, arjun, "Legal Reviewer", date.today() + timedelta(days=2))
-    _approve(db, nda, arjun, sanjay)
+    _approve(db, nda, arjun, kavita)
 
     # Distribution — approved, expiring soon
     dist = upload(meera, sample_docs.distribution(), "Distribution_Agreement_MedReach.docx",
                   {"title": "Product Distribution Agreement — MedReach", "agreement_type": "Distribution Agreement", "counterparty": "MedReach Distributors LLP",
                    "department_id": depts["Supply Chain"].id, "description": "DEMO — expiring soon", "tags": ["demo", "distribution"]})
     assign_reviewer(db, dist, kavita, arjun, "Legal Reviewer", date.today() + timedelta(days=5))
-    _approve(db, dist, arjun, sanjay)
+    _approve(db, dist, arjun, kavita)
 
     # IT services — awaiting approval, auto-renewal
     it = upload(admin, sample_docs.it_services(), "IT_Support_Services_CloudNova.docx",
@@ -365,7 +398,8 @@ def seed_demo(db: Session) -> None:
 
 
 def _approve(db, ag, reviewer, approver):
-    from app.workflows.engine import transition
+    """Demo: the reviewer sends the agreement for approval, every sign-off is given, then the Legal Head approves."""
+    from app.workflows.engine import can_sign, pending_signoffs, sign_off, transition
     transition(db, ag, reviewer, "under_review", "Review started")
     for f in db.scalars(select(RiskFinding).where(RiskFinding.version_id == ag.current_version_id, RiskFinding.severity == "High")).all():
         f.review_status, f.reviewer_note, f.reviewer_id = "dismissed", "Reviewed: not applicable to this agreement (demo).", reviewer.id
@@ -373,9 +407,32 @@ def _approve(db, ag, reviewer, approver):
     from app.services.review_engines import compute_score
     fs = db.scalars(select(RiskFinding).where(RiskFinding.version_id == ag.current_version_id)).all()
     ag.risk_score, ag.risk_level, _ = compute_score(db, fs)
+    db.flush()
+    for t in pending_signoffs(db, ag):
+        signer = next(u for u in db.scalars(select(User)).all() if "Super Admin" not in u.role_names and can_sign(u, t, ag))
+        sign_off(db, ag, t, signer, "approve", "")
     transition(db, ag, approver, "approved", "Approved.", override_warnings=True)
     for a in db.scalars(select(ReviewAssignment).where(ReviewAssignment.agreement_id == ag.id)).all():
         a.status = "completed"
+    db.commit()
+
+
+EXTRA_DEMO_USERS = [("anita.desai@lexora.demo", "Anita Desai", "Compliance Reviewer", "Compliance", "Compliance Manager")]
+
+
+def seed_extra_demo_users(db: Session) -> None:
+    """Demo users added after the first release; created once on databases that already have demo data."""
+    if not db.scalar(select(User).where(User.email == "admin@lexora.demo")):
+        return
+    roles = {r.name: r for r in db.scalars(select(Role)).all()}
+    depts = {d.name: d for d in db.scalars(select(Department)).all()}
+    for email, name, role, dept, title in EXTRA_DEMO_USERS:
+        if db.scalar(select(User).where(User.email == email)):
+            continue
+        u = User(email=email, full_name=name, hashed_password=hash_password(DEMO_PASSWORD), department_id=depts[dept].id,
+                 job_title=title, is_demo=True)
+        u.user_roles = [UserRole(role_id=roles[role].id, role=roles[role])]
+        db.add(u)
     db.commit()
 
 
@@ -386,6 +443,7 @@ def run(demo: bool | None = None) -> None:
         seed_config(db)
         if settings.SEED_DEMO_DATA if demo is None else demo:
             seed_demo(db)
+            seed_extra_demo_users(db)
 
 
 if __name__ == "__main__":

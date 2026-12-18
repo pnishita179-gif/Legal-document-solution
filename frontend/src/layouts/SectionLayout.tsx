@@ -1,5 +1,6 @@
 import { Navigate, NavLink, Outlet } from "react-router-dom";
 import { ShieldOff } from "lucide-react";
+import { PAGE_HINTS } from "@/components/help/content";
 import { EmptyState } from "@/components/ui";
 import { useAuth } from "@/services/auth";
 import { allowed, type Section } from "@/routes/sections";
@@ -15,7 +16,7 @@ export default function SectionLayout({ section }: { section: Section }) {
         <div className="sticky top-0 z-10 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur sm:px-6">
           <nav aria-label={section.label} className="mx-auto flex max-w-[1400px] gap-1 overflow-x-auto">
             {tabs.map((t) => (
-              <NavLink key={t.path} to={t.path}
+              <NavLink key={t.path} to={t.path} title={PAGE_HINTS[t.path]}
                 className={({ isActive }) => cn("-mb-px whitespace-nowrap border-b-2 px-3.5 py-3 text-[0.8125rem] font-semibold transition-colors",
                   isActive ? "border-primary text-primary" : "border-transparent text-slate-500 hover:text-slate-900")}>
                 {t.label}

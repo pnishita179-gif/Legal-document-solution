@@ -114,8 +114,11 @@ def create_upload(db: Session, user: User, *, data: bytes, filename: str, meta: 
                                processing_status="queued", is_demo=is_demo)
     db.add(version)
     db.flush()
-    agreement.current_version_id = version.id
     signed = bool(meta.get("is_signed_copy")) and not new
+    if not new and not signed and agreement.status == "approved":  # a new draft of a contract in force starts an amendment
+        from app.services.lifecycle import start_cycle
+        start_cycle(db, agreement, user, "amendment", f"Version {vnum} uploaded", move_status=False)
+    agreement.current_version_id = version.id
     if signed:
         version.is_signed_copy = True
         version.label = meta.get("version_label") or "Signed copy"
@@ -371,6 +374,8 @@ def process_version(db: Session, job_id) -> None:
                        f"Statuses in v{version.version_number}: {', '.join(statuses)}.", link + "?tab=resolution")
         audit(db, None, "ai.analysis_completed", "agreement_version", version.id, {"risk_score": score, "findings": len(findings)})
         db.commit()
+        if version.is_signed_copy and ag.status == "approved":
+            _suggest_obligations(db, ag)
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         job = db.get(DocumentProcessingJob, job_id)
@@ -488,6 +493,17 @@ def find_brands(db: Session, text: str) -> list[Brand]:
     return [b for _, b in sorted(hits, key=lambda h: h[0])]
 
 
+def _suggest_obligations(db: Session, ag: Agreement) -> None:
+    """After signing: list the deliverables and duties found in the contract for a person to confirm."""
+    from app.services.obligations import suggest
+    try:
+        suggest(db, ag, None)
+        db.commit()
+    except Exception:  # noqa: BLE001 - can be run again from the contract's Obligations tab
+        db.rollback()
+        log.exception("obligation suggestions failed for agreement %s", ag.id)
+
+
 def _notify_signed_check(db: Session, ag: Agreement, link: str) -> None:
     from app.services.signed_check import run_signed_check
     try:
@@ -510,7 +526,9 @@ def _notify_signed_check(db: Session, ag: Agreement, link: str) -> None:
 
 def _apply_dates(db: Session, ag: Agreement, meta: list[dict]):
     """Copy extracted dates to the agreement unless a human already verified them; reminders follow verification state."""
-    if ag.dates_verified:
+    from app.services.lifecycle import open_cycle
+    cycle = open_cycle(db, ag)
+    if ag.dates_verified and not cycle:
         return
     md = {m["field_name"]: m for m in meta}
     def d(name):
@@ -519,6 +537,12 @@ def _apply_dates(db: Session, ag: Agreement, meta: list[dict]):
             return date.fromisoformat(v) if v else None
         except ValueError:
             return None
+    if cycle:
+        # A short amendment often repeats no dates; keep the contract's own unless this version states different ones.
+        notice = md.get("notice_period", {}).get("normalized_value")
+        if not d("expiry_date") or (d("expiry_date") == ag.expiry_date and (not isinstance(notice, int) or notice == ag.notice_period_days)):
+            return
+        ag.dates_verified = False
     ag.effective_date = d("effective_date") or ag.effective_date
     ag.expiry_date = d("expiry_date") or ag.expiry_date
     nd = md.get("notice_period", {}).get("normalized_value")
@@ -533,12 +557,16 @@ def _apply_dates(db: Session, ag: Agreement, meta: list[dict]):
 
 
 def schedule_reminders(db: Session, ag: Agreement):
-    db.execute(delete(ContractReminder).where(ContractReminder.agreement_id == ag.id, ContractReminder.status != "sent"))
+    # Keep only reminders already sent for a date that still stands; after a renewal the new date gets its own set.
+    targets = {"expiry": ag.expiry_date, "renewal": ag.renewal_date, "notice_deadline": ag.termination_notice_deadline}
+    for r in db.scalars(select(ContractReminder).where(ContractReminder.agreement_id == ag.id)).all():
+        if r.status != "sent" or r.target_date != targets.get(r.reminder_type):
+            db.delete(r)
     db.flush()
     status = "scheduled" if ag.dates_verified else "needs_review"
     days = get_setting(db, "reminders.days_before") or [90, 60, 30, 15, 7]
     sent = {(r.reminder_type, r.days_before) for r in db.scalars(select(ContractReminder).where(ContractReminder.agreement_id == ag.id)).all()}
-    for rtype, target in (("expiry", ag.expiry_date), ("renewal", ag.renewal_date), ("notice_deadline", ag.termination_notice_deadline)):
+    for rtype, target in targets.items():
         if not target:
             continue
         for n in days:

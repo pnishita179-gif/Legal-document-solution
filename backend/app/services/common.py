@@ -19,6 +19,8 @@ DEFAULT_SETTINGS: dict[str, tuple[object, str]] = {
     "risk.thresholds": ({"high": 60, "medium": 30}, "Risk score thresholds for High / Medium (0-100)"),
     "risk.severity_multipliers": ({"High": 1.0, "Medium": 0.6, "Low": 0.3}, "Multiplier applied to a rule's weight by severity"),
     "reminders.days_before": ([90, 60, 30, 15, 7], "Days before expiry / renewal / notice deadline to send reminders"),
+    "reminders.obligation_days_before": ([30, 7, 1], "Days before an obligation is due to remind its owner"),
+    "renewal.review_lead_days": (60, "Days before a renewal must be decided to send the contract back into review"),
     "company.name": ("Corona Remedies", "Company name used in AI prompts and reports"),
     "agreement.types": (list(ALL_TYPES), "Document types (pharma taxonomy). Families are fixed in app/services/taxonomy.py"),
     "notifications.email_enabled": (False, "Send email copies of notifications via SMTP"),

@@ -99,22 +99,35 @@ export function CardBody({ className, ...p }: HTMLAttributes<HTMLDivElement>) {
   return <div className={cn("p-6", className)} {...p} />;
 }
 
-const badgeVariants = cva("inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold", {
+/**
+ * Badges use soft, desaturated tints with deep text and a matching dot: clearly highlighted,
+ * but calm enough for dense legal screens. Avoid bright Tailwind -50/-700 pairs here.
+ */
+const badgeVariants = cva("inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-semibold tracking-[0.01em]", {
   variants: {
     tone: {
-      neutral: "border-slate-200 bg-slate-50 text-slate-600",
-      blue: "border-indigo-200 bg-indigo-50 text-indigo-700",
-      green: "border-emerald-200 bg-emerald-50 text-emerald-700",
-      amber: "border-amber-200 bg-amber-50 text-amber-800",
-      red: "border-rose-200 bg-rose-50 text-rose-700",
-      purple: "border-violet-200 bg-violet-50 text-violet-700",
+      neutral: "border-[#DDE2E9] bg-[#F4F6F9] text-[#475467]",
+      blue: "border-[#C9D6E6] bg-[#EDF2F8] text-[#244A75]",
+      green: "border-[#C3DECF] bg-[#EBF5EF] text-[#2B6A4B]",
+      amber: "border-[#EAD7B0] bg-[#FBF4E6] text-[#7A5512]",
+      red: "border-[#EBCAC5] bg-[#FBEFED] text-[#8E2F25]",
+      purple: "border-[#D8D2E6] bg-[#F2F0F7] text-[#4F4275]",
       dark: "border-slate-700 bg-slate-800 text-white",
     },
   },
   defaultVariants: { tone: "neutral" },
 });
-export function Badge({ tone, className, ...p }: HTMLAttributes<HTMLSpanElement> & VariantProps<typeof badgeVariants>) {
-  return <span className={cn(badgeVariants({ tone }), className)} {...p} />;
+const DOT: Record<string, string> = {
+  blue: "bg-[#3B6596]", green: "bg-risk-low", amber: "bg-risk-medium", red: "bg-risk-high", purple: "bg-[#6B5A8E]",
+};
+export function Badge({ tone, dot = true, className, children, ...p }: HTMLAttributes<HTMLSpanElement> & VariantProps<typeof badgeVariants> & { dot?: boolean }) {
+  const d = dot && tone ? DOT[tone] : undefined;
+  return (
+    <span className={cn(badgeVariants({ tone }), className)} {...p}>
+      {d && <span aria-hidden className={cn("h-1.5 w-1.5 shrink-0 rounded-full", d)} />}
+      {children}
+    </span>
+  );
 }
 
 export function Skeleton({ className }: { className?: string }) {

@@ -49,14 +49,34 @@ export interface BankCheckItem {
 }
 export interface BankCheck { state: "done" | "processing" | "no_bank_clauses" | "no_version"; version_id?: string; version_number?: number; agreement_type?: string; items: BankCheckItem[]; summary: Record<BankStatus, number>; approvals_needed?: string[] }
 
-export interface Blocker { type: "high_risk" | "unresolved_comment"; id: string; title: string; status: string; author?: string }
+export interface Blocker { type: "high_risk" | "unresolved_comment" | "open_objection"; id: string; title: string; status: string; author?: string }
 
 export interface AgreementDetail extends Agreement {
   versions: Version[];
-  counts: { risks: number; high_risks: number; comments: number; tracked_changes: number; unresolved_comments: number };
+  counts: { risks: number; high_risks: number; comments: number; tracked_changes: number; unresolved_comments: number; open_objections: number; open_obligations: number };
+  cycle: Cycle | null; renewal: RenewalView | null;
   latest_job: Job | null; blockers: Blocker[];
   assignments: { id: string; reviewer: User; role: string; status: string; due_date: string | null; escalated: boolean; notes: string; created_at: string }[];
-  capabilities: Record<"edit" | "archive" | "delete" | "verify" | "override" | "assign" | "transition" | "decide" | "comment" | "upload" | "reanalyze", boolean>;
+  capabilities: Record<"edit" | "archive" | "delete" | "verify" | "override" | "assign" | "transition" | "decide" | "comment" | "upload" | "reanalyze" | "obligations", boolean>;
+  request: { id: string; request_code: string; purpose: string; contract_value: number | null; currency: string; jurisdiction: string; required_by: string | null; requester: string | null } | null;
+}
+
+export type SignOffStatus = "pending" | "approved" | "changes_requested" | "skipped" | "cancelled";
+export interface ApprovalTask {
+  id: string; step_name: string; approver_role: string; is_final: boolean; approver: { id: string; full_name: string } | null;
+  status: SignOffStatus; decided_by: string | null; decided_at: string | null; comment: string; can_sign: boolean; can_skip: boolean;
+}
+export interface ApprovalChain { tasks: ApprovalTask[]; waiting_for: string[]; ready_for_final: boolean; can_give_final: boolean }
+
+export type RequestStatus = "draft" | "submitted" | "more_info_needed" | "accepted" | "declined" | "contract_uploaded";
+export interface RequestCheck { ready: boolean; missing: { field: string; label: string; message: string }[]; warnings: { field: string; message: string; agreement_id?: string }[] }
+export interface ContractRequest {
+  id: string; request_code: string; title: string; contract_type: string; counterparty: string; our_entity: string;
+  contract_value: number | null; currency: string; value_not_applicable: boolean; purpose: string; jurisdiction: string;
+  required_by: string | null; notes: string; status: RequestStatus; status_label: string; requester: User | null;
+  department: string | null; department_id: string | null; submitted_at: string | null; created_at: string; legal_note: string;
+  handled_by: string | null; handled_at: string | null; agreement: { id: string; agreement_code: string; status: string } | null;
+  check: RequestCheck; can_edit: boolean; can_decide: boolean; can_upload: boolean;
 }
 
 export interface Segment { t: string; k: "normal" | "ins" | "del" | "ins_del" | "move_to" | "move_from"; rev: string[]; c: string[] }
@@ -88,6 +108,7 @@ export interface Comment {
   paragraph_ids: string[]; paragraph_text: string | null; clause_ref: string | null; in_table: boolean; word_status: "resolved" | "open" | "unknown";
   anchor_status: string; unknown_fields: string[]; is_mandatory: boolean; is_new_observation: boolean; carried_from_id: string | null;
   replies?: Comment[]; app_replies?: { id: string; author: string; text: string; created_at: string }[]; thread_id?: string | null;
+  objection?: { id: string; status: ObjectionItem["status"] } | null; can_mark_objection?: boolean;
 }
 
 export interface Resolution {
@@ -151,6 +172,35 @@ export interface DraftRecord {
     choice: string; approver: string | null; reason: string }[];
   approvals_needed: { approver: string; reason: string }[]; approvers: string[]; created_by: string | null; created_at: string;
 }
+
+// Tracker: objections, obligations, renewals and amendments
+export interface AgreementRef { id: string; title: string; agreement_code: string; counterparty: string; status: string }
+export interface ObjectionItem {
+  id: string; text: string; clause_ref: string | null; source: "app" | "word" | "signoff"; step_name: string | null; raised_by: string; department: string | null;
+  raised_at: string; status: "open" | "accepted" | "overruled" | "withdrawn"; days_open: number; owner: { id: string; full_name: string } | null;
+  decision_note: string; decided_by: string | null; decided_at: string | null; discussion: { author: string; text: string; at: string }[];
+  comment_id: string | null; agreement: AgreementRef; can_decide: boolean; can_withdraw: boolean; can_discuss: boolean;
+}
+export interface ObligationItem {
+  id: string; title: string; kind: "obligation" | "deliverable" | "payment" | "report" | "notice"; party: "us" | "counterparty"; clause_ref: string | null;
+  source_text: string | null; owner: { id: string; full_name: string } | null; due_date: string | null;
+  recurrence: "none" | "monthly" | "quarterly" | "half_yearly" | "yearly"; status: "suggested" | "open" | "done" | "dismissed"; origin: string; note: string;
+  overdue: boolean; days_left: number | null; last_done_at: string | null; last_done_by: string | null; agreement: AgreementRef; can_manage: boolean; can_complete: boolean;
+}
+export interface OpenCommentItem {
+  id: string; comment_id: string; reviewer: string; department: string | null; text: string; clause_ref: string | null; status: string; is_mandatory: boolean;
+  commented_at: string | null; can_mark: boolean; agreement: Omit<AgreementRef, "counterparty">;
+}
+export interface Cycle {
+  id: string; cycle_number: number; reason: "renewal" | "amendment"; note: string; status: "open" | "approved" | "not_renewed" | "withdrawn";
+  base_version: number | null; expiry_before: string | null; new_expiry_date: string | null; opened_by: string; opened_at: string;
+  closed_by: string | null; closed_at: string | null; closing_note: string;
+}
+export interface RenewalView {
+  state: "due" | "in_review" | "upcoming" | "not_renewing" | "ended" | "no_end_date"; decide_by: string | null; review_from: string | null;
+  days_left: number | null; already_reviewed: boolean;
+}
+export interface RenewalItem extends RenewalView { id: string; agreement: Agreement; cycle: Cycle | null }
 
 // Document repository
 export interface RepoFolder { name: string; count: number; children: { name: string; count: number }[] }

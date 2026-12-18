@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, ExternalLink, FileUp, RefreshCw, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button, Card, CardBody, CardHeader, Checkbox, Field, FileDropzone, Input, PageHeader, Progress, Select, Textarea } from "@/components/ui";
@@ -13,7 +13,7 @@ import { api } from "@/services/api";
 import { AgreementPicker } from "@/components/common/AgreementPicker";
 import { useDepartments, useSystemStatus, useTaxonomy, useUsers } from "@/hooks";
 import { useAuth } from "@/services/auth";
-import type { Agreement, Job, Version } from "@/types";
+import type { Agreement, ContractRequest, Job, Version } from "@/types";
 import { titleCase } from "@/utils/format";
 
 const schema = z.object({
@@ -81,6 +81,16 @@ export default function UploadPage() {
     defaultValues: { mode: params.get("agreement") ? "revision" : "new", agreement_id: params.get("agreement") ?? "", agreement_type: "Other", department_id: user?.department_id ?? "", is_signed_copy: params.get("signed") === "1" },
   });
   const mode = watch("mode");
+  // Coming from an accepted contract request: fill in what the business owner already gave and link the upload to it.
+  const requestId = params.get("request");
+  const req = useQuery({ queryKey: ["contract-request", requestId], enabled: !!requestId, queryFn: () => api.get<ContractRequest>(`/contract-requests/${requestId}`) });
+  useEffect(() => {
+    const r = req.data;
+    if (!r) return;
+    setValue("mode", "new"); setValue("title", r.title); setValue("agreement_type", r.contract_type); setValue("counterparty", r.counterparty);
+    setValue("description", r.purpose); if (r.department_id) setValue("department_id", r.department_id);
+  }, [req.data, setValue]);
+  const linkRequest = !!req.data && req.data.status === "accepted" && mode === "new";
   const jobs = useQueries({
     queries: uploaded.map((u) => ({
       queryKey: ["job", u.job.id], queryFn: () => api.get<Job>(`/processing/jobs/${u.job.id}`),
@@ -98,6 +108,10 @@ export default function UploadPage() {
         "therapy_area", "plant", "counterparty_role"];
     fields.forEach((k) => { const val = v[k]; if (val) fd.append(k, String(val)); });
     if (v.mode === "new" && brands.length) fd.append("brands", brands.join(","));
+    if (linkRequest) {
+      if (files.length > 1) { toast.error("Upload one contract for the request"); return; }
+      fd.append("request_id", req.data!.id);
+    }
     try {
       const r = await api.upload<{ items: { agreement: Agreement; version: Version; job: Job }[] }>("/documents/upload", fd);
       setUploaded((u) => [...r.items, ...u]);
@@ -105,12 +119,17 @@ export default function UploadPage() {
       setBrands([]);
       toast.success(`${r.items.length} document(s) uploaded — processing started`);
       qc.invalidateQueries({ queryKey: ["agreements"] });
+      if (linkRequest) { qc.invalidateQueries({ queryKey: ["contract-requests"] }); qc.invalidateQueries({ queryKey: ["contract-request"] }); }
     } catch (e) { toast.error((e as Error).message); }
   });
 
   return (
     <div className="mx-auto max-w-6xl p-4 sm:p-6">
       <PageHeader title="Upload" description="Add a new contract, or a newer version of one you already have (Word or PDF). The system reads it, flags risks and writes a summary, usually within a minute. The original file is kept unchanged." />
+      {linkRequest && <div className="mb-4 rounded-md border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
+        Uploading the contract for request <b>{req.data!.request_code}</b> “{req.data!.title}”. The details below come from the request; check them before uploading.</div>}
+      {req.data && req.data.status !== "accepted" && <div className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        Request {req.data.request_code} is “{req.data.status_label}”, so this upload won't be linked to it.</div>}
       <div className="grid gap-6 lg:grid-cols-5">
         <form onSubmit={onSubmit} className="space-y-6 lg:col-span-3" noValidate>
           <Card><CardHeader title="Document" description={`DOCX, PDF or scanned PDF${sys && !sys.ocr_available ? " (OCR engine not installed on this server — scanned PDFs will fail with a clear message)" : ""}`} />
@@ -122,38 +141,72 @@ export default function UploadPage() {
               <FileDropzone files={files} onFiles={setFiles} multiple={mode === "new"} maxMb={sys?.max_upload_mb ?? 25} />
             </CardBody>
           </Card>
-          <Card><CardHeader title={mode === "new" ? "Agreement details" : "Revision details"} />
-            <CardBody className="grid gap-4 sm:grid-cols-2">
-              {mode === "revision" ? <>
-                <div className="sm:col-span-2"><Field label="Agreement" required error={errors.agreement_id?.message}>
-                  <AgreementPicker value={watch("agreement_id") ?? ""} onChange={(id) => setValue("agreement_id", id, { shouldValidate: true })}
-                    detail={(a) => `${a.agreement_code} · v${a.current_version}`} /></Field></div>
-                <div className="sm:col-span-2"><Field label="Change note"><Textarea {...register("change_note")} placeholder="e.g. Vendor mark-up received 20 Feb" /></Field></div>
-                <div className="sm:col-span-2 rounded-md border bg-slate-50 p-3">
-                  <Checkbox {...register("is_signed_copy")} label={<span className="font-medium">This is the signed copy</span>} />
-                  <p className="mt-1 pl-6 text-xs text-slate-500">The system compares it, word by word, with the version legal approved and tells you if anything changed. Filing a signed copy does not send the contract back into review.</p>
-                </div>
-              </> : <>
-                <div className="sm:col-span-2"><Field label="Agreement title" hint="Defaults to the file name when blank. With multiple files, each file name is used."><Input {...register("title")} /></Field></div>
-                <Field label="Document type" required hint="Leave on automatic and the system detects it"><Select {...register("agreement_type")}><TypeOptions autoLabel="Detect automatically" /></Select></Field>
-                <Field label="Department"><Select {...register("department_id")}><option value="">—</option>{depts?.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field>
-                <Field label="Counterparty"><Input {...register("counterparty")} /></Field>
-                <Field label="Assigned reviewer"><Select {...register("assigned_reviewer_id")}><option value="">Unassigned</option>{reviewers?.map((u) => <option key={u.id} value={u.id}>{u.full_name}</option>)}</Select></Field>
-                <Field label="Review deadline"><Input type="date" {...register("review_deadline")} /></Field>
-                <div className="sm:col-span-2"><Field label="Brand(s)" hint="Leave blank and the system tags brands it finds in the document"><BrandPicker value={brands} onChange={setBrands} /></Field></div>
-                <Field label="Therapy area" hint="Filled from the brand when blank"><Select {...register("therapy_area")}><option value="">—</option>{tax?.therapy_areas.map((t) => <option key={t}>{t}</option>)}</Select></Field>
-                <Field label="Plant / site"><Select {...register("plant")}><option value="">Detect from document</option>{tax?.plants.map((t) => <option key={t}>{t}</option>)}</Select></Field>
-                <Field label="Counterparty role" hint="Set from the type when blank"><Select {...register("counterparty_role")}><option value="">—</option>{tax?.counterparty_roles.map((t) => <option key={t}>{t}</option>)}</Select></Field>
-                <Field label="Tags" hint="Comma separated"><Input {...register("tags")} placeholder="priority, renewal" /></Field>
-                <div className="sm:col-span-2"><Field label="Description"><Textarea {...register("description")} /></Field></div>
-              </>}
-            </CardBody>
+          <Card>
+            <CardHeader title={mode === "new" ? "Agreement details" : "Revision details"}
+              description={mode === "new" ? "Only Document type is required. Leave the rest blank and the system fills in what it can." : "Pick the contract, and the new file becomes its next version."} />
+            {mode === "revision" ? (
+              <div className="divide-y divide-slate-100">
+                <FormSection n={1} title="Which contract" note="Search by name or ID">
+                  <div className="sm:col-span-2"><Field label="Contract" required error={errors.agreement_id?.message}>
+                    <AgreementPicker value={watch("agreement_id") ?? ""} onChange={(id) => setValue("agreement_id", id, { shouldValidate: true })}
+                      detail={(a) => `${a.agreement_code} · v${a.current_version}`} /></Field></div>
+                </FormSection>
+                <FormSection n={2} title="What changed" note="Optional. A short note for reviewers">
+                  <div className="sm:col-span-2"><Field label="Change note"><Textarea rows={3} {...register("change_note")} placeholder="e.g. Vendor mark-up received 20 Feb" /></Field></div>
+                  <div className="sm:col-span-2 rounded-lg border bg-slate-50 p-3">
+                    <Checkbox {...register("is_signed_copy")} label={<span className="font-medium">This is the signed copy</span>} />
+                    <p className="mt-1 pl-6 text-xs text-slate-500">The system compares it word by word with the version Legal approved and tells you if anything changed. It doesn't send the contract back into review.</p>
+                  </div>
+                </FormSection>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                <FormSection n={1} title="Basics" note="What the contract is and who it's with">
+                  <div className="sm:col-span-2"><Field label="Agreement title" hint="Leave blank to use the file name"><Input {...register("title")} placeholder="e.g. Cold-chain logistics for the West region" /></Field></div>
+                  <Field label="Document type" required hint="Leave on automatic and the system detects it"><Select {...register("agreement_type")}><TypeOptions autoLabel="Detect automatically" /></Select></Field>
+                  <Field label="Counterparty" hint="The other company in the contract"><Input {...register("counterparty")} placeholder="e.g. Sunrise Fine Chemicals" /></Field>
+                </FormSection>
+                <FormSection n={2} title="Team & review" note="Optional. Legal can assign a reviewer later" cols={3}>
+                  <Field label="Department"><Select {...register("department_id")}><option value="">—</option>{depts?.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field>
+                  <Field label="Assigned reviewer"><Select {...register("assigned_reviewer_id")}><option value="">Assign later</option>{reviewers?.map((u) => <option key={u.id} value={u.id}>{u.full_name}</option>)}</Select></Field>
+                  <Field label="Review deadline"><Input type="date" {...register("review_deadline")} /></Field>
+                </FormSection>
+                <FormSection n={3} title="Auto-filled details" note="Optional. Leave blank and the system fills these from the document" muted>
+                  <div className="sm:col-span-2"><Field label="Brand(s)"><BrandPicker value={brands} onChange={setBrands} /></Field></div>
+                  <Field label="Therapy area"><Select {...register("therapy_area")}><option value="">Auto (from brand)</option>{tax?.therapy_areas.map((t) => <option key={t}>{t}</option>)}</Select></Field>
+                  <Field label="Plant / site"><Select {...register("plant")}><option value="">Auto (from document)</option>{tax?.plants.map((t) => <option key={t}>{t}</option>)}</Select></Field>
+                  <Field label="Counterparty role"><Select {...register("counterparty_role")}><option value="">Auto (from type)</option>{tax?.counterparty_roles.map((t) => <option key={t}>{t}</option>)}</Select></Field>
+                  <Field label="Tags" hint="Separate with commas"><Input {...register("tags")} placeholder="priority, renewal" /></Field>
+                </FormSection>
+                <FormSection n={4} title="Notes" note="Optional">
+                  <div className="sm:col-span-2"><Field label="Description"><Textarea rows={3} {...register("description")} placeholder="Anything reviewers should know, e.g. urgent, needed before the plant audit" /></Field></div>
+                </FormSection>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t bg-slate-50 px-6 py-4">
+              <p className="text-xs text-slate-500">{files.length ? `${files.length} file${files.length > 1 ? "s" : ""} ready` : "Add a file above to continue"}</p>
+              <Button type="submit" size="lg" loading={isSubmitting}><FileUp /> Upload and analyse</Button>
+            </div>
           </Card>
-          <div className="flex justify-end"><Button type="submit" size="lg" loading={isSubmitting}><FileUp /> Upload and analyse</Button></div>
         </form>
         <div className="lg:col-span-2">
-          <Card className="sticky top-4"><CardHeader title="Processing" description="Validate → store → extract → OCR → comments & revisions → classify → metadata → embeddings → risks → summary → notify" />
-            {uploaded.length === 0 ? <CardBody><p className="text-sm text-slate-500">Uploaded documents and their live background job status appear here.</p></CardBody> : (
+          <Card className="sticky top-4"><CardHeader title={uploaded.length ? "Processing" : "What happens next"} description={uploaded.length ? "Live progress of your uploads" : "After you click Upload, usually within a minute"} />
+            {uploaded.length === 0 ? <CardBody>
+              <ol className="space-y-3">
+                {[
+                  ["Your file is saved", "The original is kept exactly as uploaded."],
+                  ["The text is read", "Scanned PDFs are read with OCR."],
+                  ["Details are filled in", "Type, parties, dates, brands and plant."],
+                  ["Risks are flagged", "Checked against your legal playbook, with a short summary."],
+                  ["The right people are told", "The owner and the assigned reviewer get a notification."],
+                ].map(([t, d], i) => (
+                  <li key={t} className="flex gap-3">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary">{i + 1}</span>
+                    <div><p className="text-sm font-medium text-slate-800">{t}</p><p className="text-xs text-slate-500">{d}</p></div>
+                  </li>
+                ))}
+              </ol>
+            </CardBody> : (
               <ul className="divide-y">{uploaded.map((u, i) => (
                 <JobRow key={u.job.id} item={u} job={jobs[i]?.data ?? u.job} onRetry={async () => {
                   try { await api.post(`/processing/jobs/${u.job.id}/retry`); qc.invalidateQueries({ queryKey: ["job", u.job.id] }); toast.success("Retry queued"); } catch (e) { toast.error((e as Error).message); }
@@ -165,5 +218,20 @@ export default function UploadPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+function FormSection({ n, title, note, muted, cols = 2, children }: { n: number; title: string; note?: string; muted?: boolean; cols?: 2 | 3; children: ReactNode }) {
+  return (
+    <section className={muted ? "bg-slate-50/70 px-6 py-5" : "px-6 py-5"}>
+      <div className="mb-4 flex items-start gap-3">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-white">{n}</span>
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+          {note && <p className="text-xs text-slate-500">{note}</p>}
+        </div>
+      </div>
+      <div className={cols === 3 ? "grid gap-4 sm:grid-cols-3 sm:pl-9" : "grid gap-4 sm:grid-cols-2 sm:pl-9"}>{children}</div>
+    </section>
   );
 }

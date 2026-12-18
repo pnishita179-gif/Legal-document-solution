@@ -21,7 +21,8 @@ TEMPLATES: dict[str, str] = {
         "Clause references are given as [clause_ref] markers.\n<document>\n{document}\n</document>"),
     "summary": (
         "Write an executive summary of the agreement for a legal reviewer ({length}).\n"
-        "Return JSON with keys: purpose, parties (list), key_commercial_terms (list), financial_commitments (list), "
+        "Return JSON with keys: purpose, parties (list), term (start, end and renewal, one line), contract_value (total value or amounts payable, one line), "
+        "governing_law (one line), key_deliverables (list), key_commercial_terms (list), financial_commitments (list), "
         "important_dates (list), responsibilities (object with keys company and counterparty, lists), "
         "major_risks (list), missing_clauses (list), legal_observations (list), next_actions (list). "
         "Use only facts present in the document or in <data>.\n<data>\n{facts}\n</data>\n<document>\n{document}\n</document>"),
@@ -31,6 +32,15 @@ TEMPLATES: dict[str, str] = {
         "\"severity\": \"High\"|\"Medium\"|\"Low\", \"clause_ref\": string|null, \"source_text\": string, \"reason\": string, "
         "\"business_impact\": string, \"recommended_action\": string}}]}}. Do not repeat rule findings.\n"
         "<data>\n{facts}\n</data>\n<document>\n{document}\n</document>"),
+    "obligations": (
+        "List what each party must actively do while this signed agreement runs: deliverables, payments, reports, notices, certificates, "
+        "insurance, audits. Leave out definitions, prohibitions and general legal terms. {company} (or an affiliate) is our company. "
+        "Return JSON: {{\"obligations\": [{{\"title\": string (short, starts with a verb), "
+        "\"kind\": \"deliverable\"|\"payment\"|\"report\"|\"notice\"|\"obligation\", \"party\": \"us\"|\"counterparty\" (who must do it), "
+        "\"clause_ref\": string|null, \"source_text\": string (one sentence copied verbatim), "
+        "\"due_date\": \"YYYY-MM-DD\"|null (only if the sentence states a calendar date), "
+        "\"recurrence\": \"none\"|\"monthly\"|\"quarterly\"|\"half_yearly\"|\"yearly\"}}]}}. At most 15, the most important first.\n"
+        "<document>\n{document}\n</document>"),
     "comment_intent": (
         "A reviewer left this comment on an agreement clause. Extract the requested modification.\n"
         "Return JSON: {{\"intent_type\": \"change_value\"|\"set_value\"|\"add_clause\"|\"introduce_term\"|\"remove\"|\"clarify\"|\"other\", "

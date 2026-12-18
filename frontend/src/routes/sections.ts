@@ -1,5 +1,5 @@
 /**
- * The app's navigation in one place. The sidebar has ten entries; four of them ("sections") group related pages
+ * The app's navigation in one place. The sidebar has eleven entries; five of them ("sections") group related pages
  * behind a row of tabs. Old URLs (for example /risks or /admin/audit-logs) redirect to their new home.
  */
 export interface SectionTab { path: string; label: string; perm?: string | string[] }
@@ -17,8 +17,18 @@ export const SECTIONS = {
     path: "/review", label: "Review tools", tabs: [
       { path: "/review/risks", label: "Risks" },
       { path: "/review/compare", label: "Compare versions" },
+      { path: "/review/compare-contracts", label: "Compare contracts" },
+      { path: "/review/clause-across", label: "One clause, all contracts" },
       { path: "/review/comments", label: "Comment check" },
       { path: "/review/processing", label: "Processing status" },
+    ],
+  },
+  tracker: {
+    path: "/tracker", label: "Tracker", tabs: [
+      { path: "/tracker/objections", label: "Objections" },
+      { path: "/tracker/comments", label: "Open comments" },
+      { path: "/tracker/obligations", label: "Obligations" },
+      { path: "/tracker/renewals", label: "Renewals" },
     ],
   },
   library: {
